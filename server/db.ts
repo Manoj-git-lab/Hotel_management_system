@@ -25,6 +25,8 @@ export function getDb(): DatabaseSync {
 
   initSchema(db);
   seedIfEmpty(db);
+  seedAdditionalHotels(db);
+  seedAndhraPradeshHotels(db);
 
   dbInstance = db;
   return dbInstance;
@@ -248,6 +250,188 @@ function seedIfEmpty(db: DatabaseSync): void {
     insertTask.run(2, 1, 6, 4, 7, 2, 'checkout_clean', 'urgent', 'in_progress', 'Priority turnover for Suite 202 ahead of afternoon arrival.', 'Bathroom sanitized; replacing plush bathrobes.', isoDateOffset(0) + ' 09:15:00', null);
     insertTask.run(3, 1, 4, null, 6, 2, 'deep_clean', 'medium', 'completed', 'Weekly deep clean for Room 104.', 'Completed deep vacuuming, balcony glass polish, and filter check.', isoDateOffset(-1) + ' 10:00:00', isoDateOffset(-1) + ' 11:00:00');
     insertTask.run(4, 2, 12, null, 8, 3, 'daily_service', 'low', 'completed', 'Pre-arrival inspection for Suite 502.', 'All amenities verified and room marked guest-ready.', isoDateOffset(0) + ' 07:00:00', isoDateOffset(0) + ' 07:45:00');
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+function seedAdditionalHotels(db: DatabaseSync): void {
+  const existing = db.prepare('SELECT COUNT(*) AS cnt FROM hotels WHERE id IN (4, 5, 6, 7)').get() as { cnt: number };
+  if (existing.cnt === 4) return;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const insertHotel = db.prepare(
+      `INSERT OR IGNORE INTO hotels (id, name, city, address, description, star_rating, phone, email, image_url, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertHotel.run(
+      4,
+      'Serene Backwaters Retreat',
+      'Alleppey',
+      '19 Punnamada Lagoon Road, Alleppey, Kerala 688006',
+      'Tranquil Kerala backwaters sanctuary featuring thatched lagoon pavilions, Ayurvedic spa rituals, and private sunset decks.',
+      5,
+      '+91-477-5550404',
+      'stay@serenebackwaters.stayease.com',
+      '/src/assets/images/hotel_kerala_backwaters_1796318936384.jpg',
+      'active'
+    );
+    insertHotel.run(
+      5,
+      'The Himalayan Cedar Lodge',
+      'Shimla',
+      '7 Mashobra Ridge Trail, Shimla, Himachal Pradesh 171007',
+      'Warm stone-and-deodar mountain lodge perched above pine valleys with fireplace lounges and panoramic alpine balconies.',
+      4,
+      '+91-177-5550505',
+      'concierge@cedarlodge.stayease.com',
+      '/src/assets/images/hotel_himalayan_lodge_1796318936742.jpg',
+      'active'
+    );
+    insertHotel.run(
+      6,
+      'Coral Crest Bayfront',
+      'Mumbai',
+      '105 Marine Drive Promenade, Churchgate, Mumbai 400020',
+      'Sleek coastal high-rise overlooking the Arabian Sea with rooftop infinity dining, executive club floors, and bayfront suites.',
+      5,
+      '+91-22-5550606',
+      'reservations@coralcrest.stayease.com',
+      '/src/assets/images/hotel_mumbai_bayfront_1796318936788.jpg',
+      'active'
+    );
+    insertHotel.run(
+      7,
+      'Saffron Lakefront Palace',
+      'Udaipur',
+      '31 Lake Pichola Promenade, Old City, Udaipur 313001',
+      'White-marble lakeside heritage hotel illuminated with arched colonnades, boat-jetty arrivals, and candlelit courtyard dining.',
+      5,
+      '+91-294-5550707',
+      'palace@saffronlakefront.stayease.com',
+      '/src/assets/images/hotel_udaipur_lakefront_1796318936948.jpg',
+      'active'
+    );
+
+    const insertRoomType = db.prepare(
+      `INSERT OR IGNORE INTO room_types (id, hotel_id, name, description, base_price, capacity, bed_type, amenities, image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertRoomType.run(7, 4, 'Lagoon Garden Pavilion', 'Thatched waterfront pavilion opening onto quiet backwater palms and lotus ponds.', 6999, 2, 'King Bed', 'Lagoon Terrace, Ayurvedic Bath, Wi-Fi, Breakfast Included', '/src/assets/images/room_deluxe_ocean_1796315113610.jpg');
+    insertRoomType.run(8, 4, 'Waterfront Pool Villa', 'Private backwaters villa with plunge pool, dining deck, and dedicated boat jetty.', 12999, 4, '2 King Beds', 'Private Plunge Pool, Canal Deck, Butler Service, Spa Credit', '/src/assets/images/room_presidential_villa_1796315114328.jpg');
+    insertRoomType.run(9, 5, 'Alpine Cedar Room', 'Cozy timber-lined mountain room overlooking cedar ridges and morning mist.', 4999, 2, 'Queen Bed', 'Valley Balcony, Heated Floors, Espresso Bar, Free Wi-Fi', '/src/assets/images/room_deluxe_ocean_1796315113610.jpg');
+    insertRoomType.run(10, 5, 'Ridge Fireplace Suite', 'Spacious alpine suite featuring a wood-burning hearth and panoramic cedar terrace.', 7999, 3, 'King + Daybed', 'Private Fireplace, Cedar Deck, Deep Soak Tub, Breakfast Included', '/src/assets/images/room_executive_suite_1796315114006.jpg');
+    insertRoomType.run(11, 6, 'Marine Bay Studio', 'Sun-drenched coastal studio tailored for business and leisure stays along Marine Drive.', 7499, 2, 'King Bed', 'Sea View, Fiber Wi-Fi, Workspace, Rain Shower', '/src/assets/images/room_deluxe_ocean_1796315113610.jpg');
+    insertRoomType.run(12, 6, 'Arabian Sea Corner Suite', 'Elevated corner suite with wraparound ocean glass and executive club lounge access.', 11999, 3, 'King + Sofa Bed', 'Panoramic Sea Lounge, Club Access, Bathtub, Airport Chauffeur', '/src/assets/images/room_executive_suite_1796315114006.jpg');
+    insertRoomType.run(13, 7, 'Pichola Marble Chamber', 'Hand-carved marble room with arched lakefront jharokha seating and brass accents.', 8499, 2, 'Four-Poster King', 'Lake View Jharokha, Marble Bath, Wi-Fi, Breakfast Included', '/src/assets/images/room_executive_suite_1796315114006.jpg');
+    insertRoomType.run(14, 7, 'Maharana Lakefront Suite', 'Expansive palace suite opening onto private marble terraces above Lake Pichola.', 15999, 4, '2 King Beds', 'Private Boat Jetty, Lake Terrace, Butler Service, Dining Salon', '/src/assets/images/room_presidential_villa_1796315114328.jpg');
+
+    const insertRoom = db.prepare(
+      `INSERT OR IGNORE INTO rooms (id, hotel_id, room_type_id, room_number, floor, status)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    insertRoom.run(15, 4, 7, '101', 1, 'available');
+    insertRoom.run(16, 4, 7, '102', 1, 'available');
+    insertRoom.run(17, 4, 8, '201', 2, 'available');
+    insertRoom.run(18, 4, 8, '202', 2, 'available');
+    insertRoom.run(19, 5, 9, '101', 1, 'available');
+    insertRoom.run(20, 5, 9, '102', 1, 'available');
+    insertRoom.run(21, 5, 10, '201', 2, 'available');
+    insertRoom.run(22, 5, 10, '202', 2, 'maintenance');
+    insertRoom.run(23, 6, 11, '601', 6, 'available');
+    insertRoom.run(24, 6, 11, '602', 6, 'available');
+    insertRoom.run(25, 6, 12, '801', 8, 'available');
+    insertRoom.run(26, 6, 12, '802', 8, 'dirty');
+    insertRoom.run(27, 7, 13, '101', 1, 'available');
+    insertRoom.run(28, 7, 13, '102', 1, 'available');
+    insertRoom.run(29, 7, 14, '201', 2, 'available');
+    insertRoom.run(30, 7, 14, '202', 2, 'available');
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+function seedAndhraPradeshHotels(db: DatabaseSync): void {
+  const existing = db.prepare('SELECT COUNT(*) AS cnt FROM hotels WHERE id IN (8, 9, 10)').get() as { cnt: number };
+  if (existing.cnt === 3) return;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const insertHotel = db.prepare(
+      `INSERT OR IGNORE INTO hotels (id, name, city, address, description, star_rating, phone, email, image_url, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertHotel.run(
+      8,
+      'Bayview Rushikonda Resort',
+      'Visakhapatnam',
+      '24 Rushikonda Coastal Highway, Visakhapatnam, Andhra Pradesh 530045',
+      'Cliffside coastal resort overlooking the Bay of Bengal at Rushikonda Beach with tiered infinity pools and limestone suites.',
+      5,
+      '+91-891-5550808',
+      'stay@bayviewrushikonda.stayease.com',
+      '/src/assets/images/hotel_vizag_rushikonda_1796319460954.jpg',
+      'active'
+    );
+    insertHotel.run(
+      9,
+      'Seshachalam Foothills Sanctuary',
+      'Tirupati',
+      '12 Kapila Theertham Road, Tirumala Foothills, Tirupati, Andhra Pradesh 517501',
+      'Tranquil stone-and-granite courtyard sanctuary beneath misty Seshachalam hills featuring lotus reflection pools and serene suites.',
+      5,
+      '+91-877-5550909',
+      'concierge@seshachalamsanctuary.stayease.com',
+      '/src/assets/images/hotel_tirupati_foothills_1796319460992.jpg',
+      'active'
+    );
+    insertHotel.run(
+      10,
+      'Krishna Riverfront Pavilion',
+      'Vijayawada',
+      '48 Bhavanipuram Riverfront Boulevard, Vijayawada, Andhra Pradesh 520012',
+      'Contemporary timber-and-stone riverside hotel overlooking the Krishna River with sunset promenade terraces and business lounges.',
+      4,
+      '+91-866-5551010',
+      'reservations@krishnapavilion.stayease.com',
+      '/src/assets/images/hotel_vijayawada_riverfront_1796319461604.jpg',
+      'active'
+    );
+
+    const insertRoomType = db.prepare(
+      `INSERT OR IGNORE INTO room_types (id, hotel_id, name, description, base_price, capacity, bed_type, amenities, image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertRoomType.run(15, 8, 'Rushikonda Sea Terrace', 'Sunlit coastal room with private limestone terrace overlooking the Bay of Bengal.', 5999, 2, 'King Bed', 'Bay View Balcony, Infinity Pool Access, Wi-Fi, Breakfast Included', '/src/assets/images/room_deluxe_ocean_1796315113610.jpg');
+    insertRoomType.run(16, 8, 'Bay of Bengal Ocean Villa', 'Two-bedroom cliffside villa featuring a private plunge pool and coastal dining deck.', 11499, 4, '2 King Beds', 'Private Plunge Pool, Coastal Deck, Butler Service, Airport Transfer', '/src/assets/images/room_presidential_villa_1796315114328.jpg');
+    insertRoomType.run(17, 9, 'Tirumala Courtyard Suite', 'Calm granite-colonnade suite opening onto the central lotus pool and hill views.', 5499, 2, 'King Bed', 'Lotus Courtyard View, Granite Veranda, Sattvic Breakfast, Wi-Fi', '/src/assets/images/room_executive_suite_1796315114006.jpg');
+    insertRoomType.run(18, 9, 'Seshachalam Heritage Pavilion', 'Expansive family pavilion designed for multi-generational retreats below Tirumala.', 9499, 4, 'King + Twin Beds', 'Hillside Terrace, Meditation Alcove, Deep Soak Bath, Chauffeur Drop', '/src/assets/images/room_presidential_villa_1796315114328.jpg');
+    insertRoomType.run(19, 10, 'Krishna River Deluxe', 'Tailored executive room featuring full-height river views and quiet study alcove.', 4499, 2, 'Queen Bed', 'Riverfront Window, Ergonomic Desk, Fiber Wi-Fi, Breakfast Included', '/src/assets/images/room_deluxe_ocean_1796315113610.jpg');
+    insertRoomType.run(20, 10, 'Amaravati Sunset Suite', 'Corner riverfront suite with spacious lounge seating and sunset balcony access.', 7499, 3, 'King + Sofa Bed', 'Panoramic River Lounge, Club Access, Rain Shower, Late Check-Out', '/src/assets/images/room_executive_suite_1796315114006.jpg');
+
+    const insertRoom = db.prepare(
+      `INSERT OR IGNORE INTO rooms (id, hotel_id, room_type_id, room_number, floor, status)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    insertRoom.run(101, 8, 15, '101', 1, 'available');
+    insertRoom.run(102, 8, 15, '102', 1, 'available');
+    insertRoom.run(103, 8, 16, '201', 2, 'available');
+    insertRoom.run(104, 8, 16, '202', 2, 'available');
+    insertRoom.run(105, 9, 17, '101', 1, 'available');
+    insertRoom.run(106, 9, 17, '102', 1, 'available');
+    insertRoom.run(107, 9, 18, '201', 2, 'available');
+    insertRoom.run(108, 9, 18, '202', 2, 'dirty');
+    insertRoom.run(109, 10, 19, '301', 3, 'available');
+    insertRoom.run(110, 10, 19, '302', 3, 'available');
+    insertRoom.run(111, 10, 20, '401', 4, 'available');
+    insertRoom.run(112, 10, 20, '402', 4, 'maintenance');
 
     db.exec('COMMIT;');
   } catch (err) {

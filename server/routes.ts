@@ -117,8 +117,8 @@ export function registerRoutes(app: Express): void {
        WHERE h.status = 'active'
     `;
     if (city) {
-      sql += ` AND (LOWER(h.city) LIKE ? OR LOWER(h.name) LIKE ?)`;
-      params.push(`%${city}%`, `%${city}%`);
+      sql += ` AND (LOWER(h.city) LIKE ? OR LOWER(h.name) LIKE ? OR LOWER(h.address) LIKE ?)`;
+      params.push(`%${city}%`, `%${city}%`, `%${city}%`);
     }
     sql += `
        GROUP BY h.id

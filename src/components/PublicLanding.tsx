@@ -709,7 +709,7 @@ export function PublicSite({
               list="hero-cities"
               value={cityFilter}
               onChange={(e) => setCityFilter(e.target.value)}
-              placeholder="Goa, Bengaluru..."
+              placeholder="Goa, Mumbai, Udaipur..."
               className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg"
             />
             <datalist id="hero-cities">

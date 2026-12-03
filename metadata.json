@@ -1,0 +1,6 @@
+{
+  "name": "StayEase",
+  "description": "Unified hotel booking and stay management platform connecting Guests, Hotel Managers, Housekeeping Staff, and Administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

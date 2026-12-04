@@ -325,6 +325,7 @@ export function registerRoutes(app: Express): void {
         `SELECT h.id, h.name, h.city, h.status, h.star_rating,
                 (SELECT COUNT(*) FROM rooms r WHERE r.hotel_id = h.id) AS room_count,
                 (SELECT COUNT(*) FROM bookings b WHERE b.hotel_id = h.id) AS booking_count,
+                (SELECT COUNT(*) FROM bookings b WHERE b.hotel_id = h.id AND b.status IN ('confirmed', 'checked_in', 'checked_out')) AS paid_booking_count,
                 (SELECT COALESCE(SUM(b.total_amount), 0)
                    FROM bookings b
                   WHERE b.hotel_id = h.id

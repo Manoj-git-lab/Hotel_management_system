@@ -34,8 +34,10 @@ interface HotelPerf {
   name: string;
   city: string;
   status: HotelStatus;
+  star_rating: number;
   room_count: number;
   booking_count: number;
+  paid_booking_count: number;
   revenue: number;
 }
 
@@ -64,6 +66,8 @@ export function AdminWorkspace({
   const [statusFilter, setStatusFilter] = useState('');
   const [bookingHotelFilter, setBookingHotelFilter] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState('');
+  const [revStatusFilter, setRevStatusFilter] = useState<'all' | 'active'>('all');
+  const [revSort, setRevSort] = useState<'revenue' | 'bookings' | 'name'>('revenue');
 
   // Create / Edit Hotel Form State
   const [showHotelForm, setShowHotelForm] = useState(false);
@@ -257,7 +261,25 @@ export function AdminWorkspace({
     }
   }
 
-  const maxRev = Math.max(1, ...hotelPerf.map((h) => h.revenue || 0));
+  const filteredHotelPerf = hotelPerf
+    .filter((h) => (revStatusFilter === 'active' ? h.status === 'active' : true))
+    .slice()
+    .sort((a, b) => {
+      if (revSort === 'bookings') {
+        return (b.booking_count - a.booking_count) || (b.revenue - a.revenue);
+      }
+      if (revSort === 'name') {
+        return a.name.localeCompare(b.name);
+      }
+      return (b.revenue - a.revenue) || (b.booking_count - a.booking_count) || (a.id - b.id);
+    });
+
+  const maxRev = Math.max(1, ...filteredHotelPerf.map((h) => h.revenue || 0));
+  const totalPerfRevenue = filteredHotelPerf.reduce((sum, h) => sum + (h.revenue || 0), 0);
+  const totalPaidBookings = filteredHotelPerf.reduce((sum, h) => sum + (h.paid_booking_count || 0), 0);
+  const avgPerProperty = filteredHotelPerf.length ? totalPerfRevenue / filteredHotelPerf.length : 0;
+  const avgPerBooking = totalPaidBookings ? totalPerfRevenue / totalPaidBookings : 0;
+  const topProperty = hotelPerf.slice().sort((a, b) => (b.revenue - a.revenue) || (a.id - b.id))[0];
 
   return (
     <DashboardShell
@@ -310,80 +332,214 @@ export function AdminWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-base font-bold text-slate-900">Revenue by Hotel Property</h2>
+          <section aria-labelledby="rev-by-property-heading" className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 id="rev-by-property-heading" className="text-lg font-bold text-slate-900">
+                  Revenue by Hotel Property
+                </h2>
+                <p className="text-sm text-slate-600 mt-1">
+                  Confirmed, checked-in, and checked-out stay revenue compared across {filteredHotelPerf.length}{' '}
+                  {filteredHotelPerf.length === 1 ? 'property' : 'properties'}.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg" role="group" aria-label="Filter revenue properties">
+                  <button
+                    type="button"
+                    onClick={() => setRevStatusFilter('all')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      revStatusFilter === 'all' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All Properties
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRevStatusFilter('active')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      revStatusFilter === 'active' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Active Only
+                  </button>
+                </div>
+                <select
+                  aria-label="Sort property revenue"
+                  value={revSort}
+                  onChange={(e) => setRevSort(e.target.value as 'revenue' | 'bookings' | 'name')}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+                >
+                  <option value="revenue">Sort: Highest Revenue</option>
+                  <option value="bookings">Sort: Most Reservations</option>
+                  <option value="name">Sort: Property Name</option>
+                </select>
                 <button
                   type="button"
                   onClick={() => setTab('hotels')}
-                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                  className="px-3.5 py-2 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Manage Hotels
                 </button>
               </div>
-              <div className="space-y-4">
-                {hotelPerf.map((hp) => {
-                  const pct = Math.round(((hp.revenue || 0) / maxRev) * 100);
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 pt-5 border-t border-slate-200">
+              <div>
+                <div className="text-xs font-medium text-slate-500">Top Earning Property</div>
+                <div className="text-sm font-bold text-slate-900 mt-1 truncate">
+                  {topProperty ? topProperty.name : 'No properties'}
+                </div>
+                <div className="text-xs text-slate-600 font-mono-num mt-0.5">
+                  {topProperty ? `${topProperty.city} · ${formatCurrencyINR(topProperty.revenue)}` : '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-slate-500">Filtered Gross Revenue</div>
+                <div className="text-lg font-bold text-slate-900 font-mono-num mt-1">
+                  {formatCurrencyINR(totalPerfRevenue)}
+                </div>
+                <div className="text-xs text-slate-600 font-mono-num mt-0.5">
+                  {totalPaidBookings} Paid {totalPaidBookings === 1 ? 'Stay' : 'Stays'}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-slate-500">Average per Property</div>
+                <div className="text-lg font-bold text-slate-900 font-mono-num mt-1">
+                  {formatCurrencyINR(avgPerProperty)}
+                </div>
+                <div className="text-xs text-slate-600 mt-0.5">Across {filteredHotelPerf.length} listed</div>
+              </div>
+              <div>
+                <div className="text-xs font-medium text-slate-500">Average Stay Value</div>
+                <div className="text-lg font-bold text-blue-700 font-mono-num mt-1">
+                  {formatCurrencyINR(avgPerBooking)}
+                </div>
+                <div className="text-xs text-slate-600 mt-0.5">Per confirmed / stayed booking</div>
+              </div>
+            </div>
+
+            {filteredHotelPerf.length === 0 ? (
+              <div className="py-10 text-center border-t border-slate-200">
+                <p className="text-sm font-semibold text-slate-900">No properties match this filter</p>
+                <p className="text-xs text-slate-500 mt-1">Switch back to All Properties to inspect full platform revenue.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 border-t border-slate-200">
+                {filteredHotelPerf.map((hp, index) => {
+                  const pctOfMax = Math.round(((hp.revenue || 0) / maxRev) * 100);
+                  const sharePct = totalPerfRevenue > 0 ? ((hp.revenue || 0) / totalPerfRevenue) * 100 : 0;
+                  const avgStay = hp.paid_booking_count > 0 ? hp.revenue / hp.paid_booking_count : 0;
+
                   return (
-                    <div key={hp.id}>
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <span className="font-semibold text-slate-800">
-                          {hp.name} <span className="font-normal text-slate-500">({hp.city})</span>
-                        </span>
-                        <span className="font-mono-num font-semibold text-slate-900">
-                          {formatCurrencyINR(hp.revenue)}
-                        </span>
+                    <div key={hp.id} className="py-4 first:pt-5 last:pb-1 space-y-2.5">
+                      <div className="flex flex-wrap items-baseline justify-between gap-4">
+                        <div className="flex items-baseline gap-3 min-w-0">
+                          <span className="text-xs font-semibold text-slate-400 font-mono-num shrink-0">
+                            {String(index + 1).padStart(2, '0')}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              <span className="text-sm font-bold text-slate-900">{hp.name}</span>
+                              <span className="text-xs text-slate-500">
+                                {hp.city} · {hp.star_rating}.0 Star · {hp.room_count} Rooms · {hp.booking_count}{' '}
+                                {hp.booking_count === 1 ? 'Booking' : 'Bookings'} · <StatusText value={hp.status} />
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 shrink-0">
+                          <div className="text-right">
+                            <div className="text-base font-bold text-slate-900 font-mono-num">
+                              {formatCurrencyINR(hp.revenue)}
+                            </div>
+                            <div className="text-xs text-slate-500 font-mono-num">
+                              {sharePct.toFixed(1)}% share ·{' '}
+                              {hp.paid_booking_count > 0 ? `Avg ${formatCurrencyINR(avgStay)}` : 'No paid stays'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBookingHotelFilter(String(hp.id));
+                              setBookingStatusFilter('');
+                              setTab('bookings');
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            View Bookings
+                          </button>
+                        </div>
                       </div>
-                      <div className="h-2.5 bg-slate-100 rounded-md overflow-hidden">
-                        <div className="h-full bg-blue-600 rounded-md" style={{ width: `${pct}%` }} />
+
+                      <div className="flex items-center gap-3 pl-7">
+                        <div className="flex-1 h-3.5 bg-slate-100 rounded-md overflow-hidden">
+                          <div
+                            className={`h-full rounded-md transition-all duration-200 ${
+                              hp.revenue > 0 ? 'bg-blue-600' : 'bg-slate-300'
+                            }`}
+                            style={{ width: `${hp.revenue > 0 ? Math.max(pctOfMax, 2) : 0}%` }}
+                          />
+                        </div>
+                        <span className="w-12 text-right text-xs font-medium text-slate-500 font-mono-num shrink-0">
+                          {pctOfMax}%
+                        </span>
                       </div>
                     </div>
                   );
                 })}
               </div>
-            </div>
+            )}
+          </section>
 
-            <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6">
-              <div className="flex items-center justify-between mb-4">
+          <section className="bg-white border border-slate-200 rounded-xl p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
                 <h2 className="text-base font-bold text-slate-900">Recent Platform Bookings</h2>
-                <button
-                  type="button"
-                  onClick={() => setTab('bookings')}
-                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                >
-                  View All
-                </button>
+                <p className="text-xs text-slate-500 mt-0.5">Latest reservations across all properties</p>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 text-slate-500">
-                    <tr>
-                      <th className="pb-2">Code</th>
-                      <th className="pb-2">Guest & Hotel</th>
-                      <th className="pb-2 text-right">Amount</th>
-                      <th className="pb-2 text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {recentBookings.map((b) => (
-                      <tr key={b.id}>
-                        <td className="py-2.5 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
-                        <td className="py-2.5">
-                          <div className="font-medium text-slate-900">{b.guest_name}</div>
-                          <div className="text-slate-500">{b.hotel_name}</div>
-                        </td>
-                        <td className="py-2.5 text-right font-mono-num">{formatCurrencyINR(b.total_amount)}</td>
-                        <td className="py-2.5 text-right">
-                          <StatusText value={b.status} />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <button
+                type="button"
+                onClick={() => setTab('bookings')}
+                className="text-xs font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                View All Bookings
+              </button>
             </div>
-          </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="pb-2.5">Code</th>
+                    <th className="pb-2.5">Guest</th>
+                    <th className="pb-2.5">Hotel Property</th>
+                    <th className="pb-2.5">Stay Dates</th>
+                    <th className="pb-2.5 text-right">Amount</th>
+                    <th className="pb-2.5 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recentBookings.map((b) => (
+                    <tr key={b.id} className="hover:bg-slate-50">
+                      <td className="py-3 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
+                      <td className="py-3 font-medium text-slate-900">{b.guest_name}</td>
+                      <td className="py-3 text-slate-600">{b.hotel_name}</td>
+                      <td className="py-3 font-mono-num text-slate-500">
+                        {b.check_in_date} &rarr; {b.check_out_date}
+                      </td>
+                      <td className="py-3 text-right font-mono-num font-semibold text-slate-900">
+                        {formatCurrencyINR(b.total_amount)}
+                      </td>
+                      <td className="py-3 text-right">
+                        <StatusText value={b.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
 

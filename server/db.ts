@@ -27,6 +27,7 @@ export function getDb(): DatabaseSync {
   seedIfEmpty(db);
   seedAdditionalHotels(db);
   seedAndhraPradeshHotels(db);
+  seedAdditionalRevenueBookings(db);
 
   dbInstance = db;
   return dbInstance;
@@ -432,6 +433,33 @@ function seedAndhraPradeshHotels(db: DatabaseSync): void {
     insertRoom.run(110, 10, 19, '302', 3, 'available');
     insertRoom.run(111, 10, 20, '401', 4, 'available');
     insertRoom.run(112, 10, 20, '402', 4, 'maintenance');
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+function seedAdditionalRevenueBookings(db: DatabaseSync): void {
+  const existing = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM bookings WHERE booking_code LIKE 'SE-2026-200%'`)
+    .get() as { cnt: number };
+  if (existing.cnt >= 7) return;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const insertBooking = db.prepare(
+      `INSERT OR IGNORE INTO bookings (id, booking_code, guest_id, hotel_id, room_type_id, room_id, check_in_date, check_out_date, num_guests, total_amount, special_requests, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    insertBooking.run(101, 'SE-2026-2001', 4, 4, 8, 17, isoDateOffset(-10), isoDateOffset(-7), 2, 38997, 'Backwater sunset boat transfer.', 'checked_out');
+    insertBooking.run(102, 'SE-2026-2002', 5, 5, 10, 21, isoDateOffset(-9), isoDateOffset(-6), 2, 23997, 'Fireplace firewood setup before arrival.', 'checked_out');
+    insertBooking.run(103, 'SE-2026-2003', 4, 6, 12, 25, isoDateOffset(-8), isoDateOffset(-5), 2, 35997, 'Late evening airport chauffeur.', 'checked_out');
+    insertBooking.run(104, 'SE-2026-2004', 5, 7, 14, 29, isoDateOffset(-11), isoDateOffset(-8), 3, 47997, 'Lake Pichola private jetty welcome.', 'checked_out');
+    insertBooking.run(105, 'SE-2026-2005', 4, 8, 16, 103, isoDateOffset(-7), isoDateOffset(-4), 3, 34497, 'Sea-facing upper deck seating.', 'checked_out');
+    insertBooking.run(106, 'SE-2026-2006', 5, 9, 18, 107, isoDateOffset(-6), isoDateOffset(-3), 4, 28497, 'Early morning temple darshan cab.', 'checked_out');
+    insertBooking.run(107, 'SE-2026-2007', 4, 10, 20, 111, isoDateOffset(-5), isoDateOffset(-3), 2, 14998, 'Quiet executive suite near lounge.', 'checked_out');
 
     db.exec('COMMIT;');
   } catch (err) {

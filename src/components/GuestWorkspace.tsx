@@ -1,14 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
+import { Printer, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { formatCurrencyINR } from '../shared/rules';
+import { calculateNights, formatCurrencyINR } from '../shared/rules';
 import type { Booking, User } from '../shared/types';
+import { AccountSettingsPanel } from './AccountSettingsPanel';
 import { DashboardShell, type NavItem } from './Layout';
+import { RoleCompliancePanel } from './RoleCompliancePanel';
+import { SafeImage } from './SafeImage';
 import { StatusText } from './StatusText';
 import { ConfirmDialog } from './Toast';
 
 const GUEST_NAV: NavItem[] = [
   { id: 'bookings', label: 'My Bookings', icon: 'bookings' },
   { id: 'explore', label: 'Book a Hotel', icon: 'search' },
+  { id: 'compliance', label: 'Quality & Safety', icon: 'shield' },
   { id: 'profile', label: 'My Profile', icon: 'profile' },
 ];
 
@@ -19,6 +24,7 @@ export function GuestWorkspace({
   onExploreHotels,
   onSignOut,
   onUserRefresh,
+  onTokenRefresh,
   notify,
 }: {
   user: User;
@@ -27,18 +33,14 @@ export function GuestWorkspace({
   onExploreHotels: () => void;
   onSignOut: () => void;
   onUserRefresh: () => void;
+  onTokenRefresh?: (newToken: string) => void;
   notify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState('bookings');
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
-
-  const [fullName, setFullName] = useState(user.full_name);
-  const [phone, setPhone] = useState(user.phone);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [receiptBooking, setReceiptBooking] = useState<Booking | null>(null);
 
   async function loadBookings() {
     setLoading(true);
@@ -57,9 +59,13 @@ export function GuestWorkspace({
   }, [token]);
 
   useEffect(() => {
-    setFullName(user.full_name);
-    setPhone(user.phone);
-  }, [user]);
+    if (!receiptBooking) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setReceiptBooking(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [receiptBooking]);
 
   async function handleCancelBooking() {
     if (!cancelTarget) return;
@@ -76,44 +82,9 @@ export function GuestWorkspace({
     }
   }
 
-  async function handleSaveProfile(e: FormEvent) {
-    e.preventDefault();
-    try {
-      const res = await apiRequest<{ message: string }>('/api/guest/profile', {
-        method: 'PATCH',
-        token,
-        body: { full_name: fullName, phone },
-      });
-      notify('success', res.message);
-      onUserRefresh();
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to update profile.');
-    }
-  }
-
-  async function handleChangePassword(e: FormEvent) {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      notify('error', 'New passwords do not match.');
-      return;
-    }
-    try {
-      const res = await apiRequest<{ message: string }>('/api/guest/password', {
-        method: 'PATCH',
-        token,
-        body: { current_password: currentPassword, new_password: newPassword },
-      });
-      notify('success', res.message);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Password update failed.');
-    }
-  }
-
   const activeCount = bookings.filter((b) => ['pending', 'confirmed', 'checked_in'].includes(b.status)).length;
   const completedCount = bookings.filter((b) => b.status === 'checked_out').length;
+  const receiptNights = receiptBooking ? Math.max(1, calculateNights(receiptBooking.check_in_date, receiptBooking.check_out_date)) : 1;
 
   return (
     <DashboardShell
@@ -129,7 +100,13 @@ export function GuestWorkspace({
       }}
       onViewPublic={onViewPublic}
       onSignOut={onSignOut}
-      heading={tab === 'profile' ? 'Account Profile & Password' : 'My Stays & Reservations'}
+      heading={
+        tab === 'profile'
+          ? 'Account Profile & Password'
+          : tab === 'compliance'
+          ? 'Quality, Safety & Data Protection'
+          : 'My Stays & Reservations'
+      }
     >
       {tab === 'bookings' ? (
         <div className="space-y-6">
@@ -179,10 +156,9 @@ export function GuestWorkspace({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               {bookings.map((b) => (
                 <article key={b.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col sm:flex-row">
-                  <img
+                  <SafeImage
                     src={b.hotel_image || '/src/assets/images/hero_resort_oceanfront_1796315111757.jpg'}
                     alt={b.hotel_name || 'Hotel'}
-                    referrerPolicy="no-referrer"
                     className="w-full sm:w-44 h-44 sm:h-auto object-cover shrink-0"
                   />
                   <div className="p-5 flex-1 flex flex-col justify-between">
@@ -203,20 +179,30 @@ export function GuestWorkspace({
                       )}
                     </div>
 
-                    <div className="pt-3 mt-4 border-t border-slate-200 flex items-center justify-between">
+                    <div className="pt-3 mt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono-num text-base font-bold text-slate-900">
                         {formatCurrencyINR(b.total_amount)}
                       </span>
-                      {['pending', 'confirmed'].includes(b.status) && (
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setCancelTarget(b)}
-                          aria-label={`Cancel booking ${b.booking_code}`}
-                          className="px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          onClick={() => setReceiptBooking(b)}
+                          aria-label={`View receipt for ${b.booking_code}`}
+                          className="px-3 py-1.5 text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
                         >
-                          Cancel Booking
+                          Receipt
                         </button>
-                      )}
+                        {['pending', 'confirmed'].includes(b.status) && (
+                          <button
+                            type="button"
+                            onClick={() => setCancelTarget(b)}
+                            aria-label={`Cancel booking ${b.booking_code}`}
+                            className="px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </article>
@@ -224,107 +210,104 @@ export function GuestWorkspace({
             </div>
           )}
         </div>
+      ) : tab === 'compliance' ? (
+        <RoleCompliancePanel role="guest" token={token} userName={user.full_name} notify={notify} />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <form onSubmit={handleSaveProfile} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900">Personal Information</h2>
-            <div>
-              <label htmlFor="prof-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Full Name
-              </label>
-              <input
-                id="prof-name"
-                type="text"
-                required
-                minLength={2}
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label htmlFor="prof-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Email Address
-              </label>
-              <input
-                id="prof-email"
-                type="email"
-                readOnly
-                value={user.email}
-                className="w-full px-3 py-2 text-sm border border-slate-200 bg-slate-50 text-slate-500 rounded-lg"
-              />
-            </div>
-            <div>
-              <label htmlFor="prof-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Phone Number
-              </label>
-              <input
-                id="prof-phone"
-                type="text"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-            <button
-              type="submit"
-              className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
-            >
-              Save Profile
-            </button>
-          </form>
+        <AccountSettingsPanel
+          user={user}
+          token={token}
+          onUserRefresh={onUserRefresh}
+          onTokenRefresh={onTokenRefresh}
+          notify={notify}
+        />
+      )}
 
-          <form onSubmit={handleChangePassword} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <h2 className="text-base font-bold text-slate-900">Change Password</h2>
-            <div>
-              <label htmlFor="pw-current" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Current Password
-              </label>
-              <input
-                id="pw-current"
-                type="password"
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+      {receiptBooking && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="receipt-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <div className="text-xs font-mono-num font-semibold text-blue-700">{receiptBooking.booking_code}</div>
+                <h2 id="receipt-dialog-title" className="text-lg font-bold text-slate-900 mt-0.5">
+                  Reservation Summary
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptBooking(null)}
+                aria-label="Close reservation summary"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div>
-              <label htmlFor="pw-new" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                New Password (8+ chars)
-              </label>
-              <input
-                id="pw-new"
-                type="password"
-                required
-                minLength={8}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-500">Property</span>
+                <span className="font-semibold text-slate-900 text-right">
+                  {receiptBooking.hotel_name} ({receiptBooking.hotel_city})
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-500">Accommodation</span>
+                <span className="font-medium text-slate-900 text-right">
+                  {receiptBooking.room_type_name} · Room {receiptBooking.room_number}
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-500">Guest</span>
+                <span className="font-medium text-slate-900 text-right">
+                  {user.full_name} · {receiptBooking.num_guests} Guest{receiptBooking.num_guests !== 1 ? 's' : ''}
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-500">Stay Dates</span>
+                <span className="font-mono-num text-slate-900 text-right">
+                  {receiptBooking.check_in_date} &rarr; {receiptBooking.check_out_date} ({receiptNights} Night
+                  {receiptNights !== 1 ? 's' : ''})
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-500">Status</span>
+                <StatusText value={receiptBooking.status} />
+              </div>
+              {receiptBooking.special_requests && (
+                <div className="pt-2 border-t border-slate-100">
+                  <div className="text-xs font-semibold text-slate-500 mb-1">Special Requests</div>
+                  <p className="text-xs text-slate-700">{receiptBooking.special_requests}</p>
+                </div>
+              )}
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
+                <span className="font-semibold text-slate-900">Total Stay Amount</span>
+                <span className="text-xl font-bold text-blue-700 font-mono-num">
+                  {formatCurrencyINR(receiptBooking.total_amount)}
+                </span>
+              </div>
             </div>
-            <div>
-              <label htmlFor="pw-confirm" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Confirm New Password
-              </label>
-              <input
-                id="pw-confirm"
-                type="password"
-                required
-                minLength={8}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" /> Print Summary
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptBooking(null)}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#14213D] hover:bg-[#1E2F54] rounded-lg cursor-pointer"
+              >
+                Done
+              </button>
             </div>
-            <button
-              type="submit"
-              className="px-4 py-2 text-sm font-semibold text-white bg-[#0F9D92] hover:bg-[#0D7E75] rounded-lg cursor-pointer"
-            >
-              Update Password
-            </button>
-          </form>
+          </div>
         </div>
       )}
 

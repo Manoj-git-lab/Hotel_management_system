@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Plus, Search, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyINR } from '../shared/rules';
 import type { Booking, Hotel, HotelStatus, User } from '../shared/types';
+import { AccountSettingsPanel } from './AccountSettingsPanel';
 import { DashboardShell, type NavItem } from './Layout';
+import { RoleCompliancePanel } from './RoleCompliancePanel';
 import { StatusText } from './StatusText';
 import { ConfirmDialog } from './Toast';
 
@@ -12,6 +14,8 @@ const ADMIN_NAV: NavItem[] = [
   { id: 'hotels', label: 'Manage Hotels', icon: 'hotels' },
   { id: 'users', label: 'Users & Managers', icon: 'users' },
   { id: 'bookings', label: 'All Bookings', icon: 'bookings' },
+  { id: 'compliance', label: 'ISO Compliance', icon: 'shield' },
+  { id: 'account', label: 'My Account', icon: 'profile' },
 ];
 
 interface AdminDashboardStats {
@@ -46,12 +50,16 @@ export function AdminWorkspace({
   token,
   onViewPublic,
   onSignOut,
+  onUserRefresh,
+  onTokenRefresh,
   notify,
 }: {
   user: User;
   token: string;
   onViewPublic: () => void;
   onSignOut: () => void;
+  onUserRefresh: () => void;
+  onTokenRefresh?: (newToken: string) => void;
   notify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState('overview');
@@ -64,8 +72,10 @@ export function AdminWorkspace({
 
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [userSearch, setUserSearch] = useState('');
   const [bookingHotelFilter, setBookingHotelFilter] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState('');
+  const [bookingSearch, setBookingSearch] = useState('');
   const [revStatusFilter, setRevStatusFilter] = useState<'all' | 'active'>('all');
   const [revSort, setRevSort] = useState<'revenue' | 'bookings' | 'name'>('revenue');
 
@@ -78,6 +88,7 @@ export function AdminWorkspace({
   const [hStar, setHStar] = useState(4);
   const [hPhone, setHPhone] = useState('');
   const [hEmail, setHEmail] = useState('');
+  const [hImageUrl, setHImageUrl] = useState('');
   const [hStatus, setHStatus] = useState<HotelStatus>('active');
   const [hDesc, setHDesc] = useState('');
   const [deleteHotelTarget, setDeleteHotelTarget] = useState<Hotel | null>(null);
@@ -90,40 +101,74 @@ export function AdminWorkspace({
   const [mPassword, setMPassword] = useState('');
   const [mHotelId, setMHotelId] = useState('');
 
-  async function loadAll() {
+  const loadOverviewAndHotels = useCallback(async () => {
     try {
-      const [dash, hRes, uRes, bRes] = await Promise.all([
+      const [dash, hRes] = await Promise.all([
         apiRequest<{ stats: AdminDashboardStats; hotelPerformance: HotelPerf[]; recentBookings: Booking[] }>(
           '/api/admin/dashboard',
           { token }
         ),
         apiRequest<{ hotels: Hotel[] }>('/api/admin/hotels', { token }),
-        apiRequest<{ users: User[] }>(
-          `/api/admin/users?role=${encodeURIComponent(roleFilter)}&status=${encodeURIComponent(statusFilter)}`,
-          { token }
-        ),
-        apiRequest<{ bookings: Booking[] }>(
-          `/api/admin/bookings?hotel_id=${encodeURIComponent(bookingHotelFilter)}&status=${encodeURIComponent(bookingStatusFilter)}`,
-          { token }
-        ),
       ]);
       setStats(dash.stats);
       setHotelPerf(dash.hotelPerformance);
       setRecentBookings(dash.recentBookings);
       setHotels(hRes.hotels);
-      setUsers(uRes.users);
-      setBookings(bRes.bookings);
-      if (!mHotelId && hRes.hotels.length > 0) {
-        setMHotelId(String(hRes.hotels[0].id));
+      if (hRes.hotels.length > 0) {
+        setMHotelId((prev) =>
+          prev && hRes.hotels.some((h) => String(h.id) === prev) ? prev : String(hRes.hotels[0].id)
+        );
       }
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Unable to load admin data.');
+      notify('error', err instanceof Error ? err.message : 'Unable to load admin overview.');
     }
+  }, [token, notify]);
+
+  const loadUsers = useCallback(async () => {
+    try {
+      const params = new URLSearchParams({
+        role: roleFilter,
+        status: statusFilter,
+        q: userSearch.trim(),
+      });
+      const uRes = await apiRequest<{ users: User[] }>(`/api/admin/users?${params.toString()}`, { token });
+      setUsers(uRes.users);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load users.');
+    }
+  }, [token, roleFilter, statusFilter, userSearch, notify]);
+
+  const loadBookings = useCallback(async () => {
+    try {
+      const params = new URLSearchParams({
+        hotel_id: bookingHotelFilter,
+        status: bookingStatusFilter,
+        q: bookingSearch.trim(),
+      });
+      const bRes = await apiRequest<{ bookings: Booking[] }>(`/api/admin/bookings?${params.toString()}`, { token });
+      setBookings(bRes.bookings);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load bookings.');
+    }
+  }, [token, bookingHotelFilter, bookingStatusFilter, bookingSearch, notify]);
+
+  function loadAll() {
+    loadOverviewAndHotels();
+    loadUsers();
+    loadBookings();
   }
 
   useEffect(() => {
-    loadAll();
-  }, [token, roleFilter, statusFilter, bookingHotelFilter, bookingStatusFilter]);
+    loadOverviewAndHotels();
+  }, [token]);
+
+  useEffect(() => {
+    loadUsers();
+  }, [loadUsers]);
+
+  useEffect(() => {
+    loadBookings();
+  }, [loadBookings]);
 
   function openNewHotelForm() {
     setEditingHotelId(null);
@@ -133,6 +178,7 @@ export function AdminWorkspace({
     setHStar(4);
     setHPhone('');
     setHEmail('');
+    setHImageUrl('');
     setHStatus('active');
     setHDesc('');
     setShowHotelForm(true);
@@ -146,6 +192,7 @@ export function AdminWorkspace({
     setHStar(h.star_rating);
     setHPhone(h.phone);
     setHEmail(h.email);
+    setHImageUrl(h.image_url || '');
     setHStatus(h.status);
     setHDesc(h.description);
     setShowHotelForm(true);
@@ -161,6 +208,7 @@ export function AdminWorkspace({
         star_rating: Number(hStar),
         phone: hPhone,
         email: hEmail,
+        image_url: hImageUrl,
         status: hStatus,
         description: hDesc || hName,
       };
@@ -296,11 +344,34 @@ export function AdminWorkspace({
           ? 'Hotel Properties & Approvals'
           : tab === 'users'
           ? 'User Control & Manager Provisioning'
-          : 'Global Booking & Revenue Monitor'
+          : tab === 'bookings'
+          ? 'Global Booking & Revenue Monitor'
+          : tab === 'compliance'
+          ? 'ISO Standards & Quality Compliance'
+          : 'Account Profile & Password'
       }
     >
       {tab === 'overview' && stats && (
         <div className="space-y-6">
+          {stats.pending_hotels > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-amber-900">
+                  {stats.pending_hotels} Pending {stats.pending_hotels === 1 ? 'Property' : 'Properties'} Awaiting Approval
+                </div>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  Review partner applications and activate verified hotels so guests can book rooms.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('hotels')}
+                className="px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg cursor-pointer"
+              >
+                Review Pending Hotels
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
               <div className="text-xs font-medium text-slate-500">Total Hotels</div>
@@ -520,22 +591,30 @@ export function AdminWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {recentBookings.map((b) => (
-                    <tr key={b.id} className="hover:bg-slate-50">
-                      <td className="py-3 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
-                      <td className="py-3 font-medium text-slate-900">{b.guest_name}</td>
-                      <td className="py-3 text-slate-600">{b.hotel_name}</td>
-                      <td className="py-3 font-mono-num text-slate-500">
-                        {b.check_in_date} &rarr; {b.check_out_date}
-                      </td>
-                      <td className="py-3 text-right font-mono-num font-semibold text-slate-900">
-                        {formatCurrencyINR(b.total_amount)}
-                      </td>
-                      <td className="py-3 text-right">
-                        <StatusText value={b.status} />
+                  {recentBookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        No reservations recorded on the platform yet.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    recentBookings.map((b) => (
+                      <tr key={b.id} className="hover:bg-slate-50">
+                        <td className="py-3 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
+                        <td className="py-3 font-medium text-slate-900">{b.guest_name}</td>
+                        <td className="py-3 text-slate-600">{b.hotel_name}</td>
+                        <td className="py-3 font-mono-num text-slate-500">
+                          {b.check_in_date} &rarr; {b.check_out_date}
+                        </td>
+                        <td className="py-3 text-right font-mono-num font-semibold text-slate-900">
+                          {formatCurrencyINR(b.total_amount)}
+                        </td>
+                        <td className="py-3 text-right">
+                          <StatusText value={b.status} />
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -592,9 +671,13 @@ export function AdminWorkspace({
                   <label htmlFor="h-email" className="block text-xs font-semibold text-slate-700 mb-1">Email</label>
                   <input id="h-email" type="email" required value={hEmail} onChange={(e) => setHEmail(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
                 </div>
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-2">
                   <label htmlFor="h-desc" className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
                   <input id="h-desc" type="text" value={hDesc} onChange={(e) => setHDesc(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label htmlFor="h-image" className="block text-xs font-semibold text-slate-700 mb-1">Image URL (Optional)</label>
+                  <input id="h-image" type="text" value={hImageUrl} onChange={(e) => setHImageUrl(e.target.value)} placeholder="/src/assets/images/..." className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
                 </div>
                 <div>
                   <label htmlFor="h-status" className="block text-xs font-semibold text-slate-700 mb-1">Status</label>
@@ -630,60 +713,68 @@ export function AdminWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {hotels.map((h) => (
-                    <tr key={h.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{h.name}</div>
-                        <div className="text-xs text-slate-500">{h.star_rating} Star · {h.email}</div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">{h.city}</td>
-                      <td className="px-4 py-3 text-xs text-slate-600">{h.managers || 'Unassigned'}</td>
-                      <td className="px-4 py-3 font-mono-num">{h.total_rooms ?? 0}</td>
-                      <td className="px-4 py-3">
-                        <StatusText value={h.status} />
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          {h.status !== 'active' && (
-                            <button
-                              type="button"
-                              onClick={() => handleChangeHotelStatus(h.id, 'active')}
-                              aria-label={`Activate ${h.name}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer"
-                            >
-                              Activate
-                            </button>
-                          )}
-                          {h.status !== 'suspended' && (
-                            <button
-                              type="button"
-                              onClick={() => handleChangeHotelStatus(h.id, 'suspended')}
-                              aria-label={`Suspend ${h.name}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-amber-700 border border-amber-200 hover:bg-amber-50 rounded cursor-pointer"
-                            >
-                              Suspend
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openEditHotelForm(h)}
-                            aria-label={`Edit ${h.name}`}
-                            className="px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteHotelTarget(h)}
-                            aria-label={`Delete ${h.name}`}
-                            className="p-1.5 text-rose-600 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                  {hotels.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        No hotels registered yet. Add a property above to get started.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    hotels.map((h) => (
+                      <tr key={h.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{h.name}</div>
+                          <div className="text-xs text-slate-500">{h.star_rating} Star · {h.email}</div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">{h.city}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">{h.managers || 'Unassigned'}</td>
+                        <td className="px-4 py-3 font-mono-num">{h.total_rooms ?? 0}</td>
+                        <td className="px-4 py-3">
+                          <StatusText value={h.status} />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            {h.status !== 'active' && (
+                              <button
+                                type="button"
+                                onClick={() => handleChangeHotelStatus(h.id, 'active')}
+                                aria-label={`Activate ${h.name}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer"
+                              >
+                                Activate
+                              </button>
+                            )}
+                            {h.status !== 'suspended' && (
+                              <button
+                                type="button"
+                                onClick={() => handleChangeHotelStatus(h.id, 'suspended')}
+                                aria-label={`Suspend ${h.name}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-amber-700 border border-amber-200 hover:bg-amber-50 rounded cursor-pointer"
+                              >
+                                Suspend
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditHotelForm(h)}
+                              aria-label={`Edit ${h.name}`}
+                              className="px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteHotelTarget(h)}
+                              aria-label={`Delete ${h.name}`}
+                              className="p-1.5 text-rose-600 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -694,7 +785,18 @@ export function AdminWorkspace({
       {tab === 'users' && (
         <div className="space-y-5">
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="Search users by name, email, or phone"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search name or email..."
+                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-56"
+                />
+              </div>
               <select
                 aria-label="Filter users by role"
                 value={roleFilter}
@@ -776,52 +878,63 @@ export function AdminWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {users.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{u.full_name}</div>
-                        <div className="text-xs text-slate-500">{u.email} · {u.phone}</div>
-                      </td>
-                      <td className="px-4 py-3 text-xs font-semibold uppercase text-slate-700">{u.role}</td>
-                      <td className="px-4 py-3">
-                        {u.role === 'manager' || u.role === 'housekeeping' ? (
-                          <select
-                            aria-label={`Assign hotel for ${u.full_name}`}
-                            value={u.hotel_id || ''}
-                            onChange={(e) => handleAssignHotel(u.id, Number(e.target.value))}
-                            className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
-                          >
-                            {hotels.map((h) => (
-                              <option key={h.id} value={h.id}>{h.name}</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="text-xs text-slate-500">Platform-wide</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusText value={u.is_active ? 'active' : 'suspended'} />
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {u.id !== user.id ? (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleUser(u.id)}
-                            aria-label={`${u.is_active ? 'Suspend' : 'Activate'} ${u.full_name}`}
-                            className={`px-3 py-1 text-xs font-semibold rounded border cursor-pointer ${
-                              u.is_active
-                                ? 'text-rose-700 border-rose-200 hover:bg-rose-50'
-                                : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50'
-                            }`}
-                          >
-                            {u.is_active ? 'Suspend' : 'Activate'}
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-400">Current Session</span>
-                        )}
+                  {users.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                        No users match the selected filters.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    users.map((u) => (
+                      <tr key={u.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{u.full_name}</div>
+                          <div className="text-xs text-slate-500">{u.email} · {u.phone}</div>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-semibold uppercase text-slate-700">{u.role}</td>
+                        <td className="px-4 py-3">
+                          {u.role === 'manager' || u.role === 'housekeeping' ? (
+                            <select
+                              aria-label={`Assign hotel for ${u.full_name}`}
+                              value={u.hotel_id || ''}
+                              onChange={(e) => handleAssignHotel(u.id, Number(e.target.value))}
+                              className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                            >
+                              <option value="" disabled>
+                                Unassigned — Select Hotel
+                              </option>
+                              {hotels.map((h) => (
+                                <option key={h.id} value={h.id}>{h.name}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-xs text-slate-500">Platform-wide</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusText value={u.is_active ? 'active' : 'suspended'} />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {u.id !== user.id ? (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleUser(u.id)}
+                              aria-label={`${u.is_active ? 'Suspend' : 'Activate'} ${u.full_name}`}
+                              className={`px-3 py-1 text-xs font-semibold rounded border cursor-pointer ${
+                                u.is_active
+                                  ? 'text-rose-700 border-rose-200 hover:bg-rose-50'
+                                  : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {u.is_active ? 'Suspend' : 'Activate'}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">Current Session</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -831,7 +944,18 @@ export function AdminWorkspace({
 
       {tab === 'bookings' && (
         <div className="space-y-5">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap gap-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search bookings by code, guest, or hotel"
+                value={bookingSearch}
+                onChange={(e) => setBookingSearch(e.target.value)}
+                placeholder="Search code, guest, hotel..."
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-60"
+              />
+            </div>
             <select
               aria-label="Filter bookings by hotel"
               value={bookingHotelFilter}
@@ -872,33 +996,55 @@ export function AdminWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {bookings.map((b) => (
-                    <tr key={b.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{b.guest_name}</div>
-                        <div className="text-xs text-slate-500">{b.guest_email}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{b.hotel_name}</div>
-                        <div className="text-xs text-slate-500">{b.room_type_name} · Room {b.room_number}</div>
-                      </td>
-                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">
-                        {b.check_in_date} &rarr; {b.check_out_date}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono-num font-semibold">
-                        {formatCurrencyINR(b.total_amount)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusText value={b.status} />
+                  {bookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        No reservations match the selected filters.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    bookings.map((b) => (
+                      <tr key={b.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-mono-num font-semibold text-blue-700">{b.booking_code}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{b.guest_name}</div>
+                          <div className="text-xs text-slate-500">{b.guest_email}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{b.hotel_name}</div>
+                          <div className="text-xs text-slate-500">{b.room_type_name} · Room {b.room_number}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono-num text-xs text-slate-600">
+                          {b.check_in_date} &rarr; {b.check_out_date}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num font-semibold">
+                          {formatCurrencyINR(b.total_amount)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusText value={b.status} />
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
         </div>
+      )}
+
+      {tab === 'compliance' && (
+        <RoleCompliancePanel role="admin" token={token} userName={user.full_name} notify={notify} />
+      )}
+
+      {tab === 'account' && (
+        <AccountSettingsPanel
+          user={user}
+          token={token}
+          onUserRefresh={onUserRefresh}
+          onTokenRefresh={onTokenRefresh}
+          notify={notify}
+        />
       )}
 
       <ConfirmDialog

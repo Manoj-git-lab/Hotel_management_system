@@ -1,39 +1,26 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, Building2, Calendar, Search, Users } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, Calendar, CheckCircle2, Languages, Search, Users } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { calculateBookingTotal, calculateNights, formatCurrencyINR } from '../shared/rules';
+import { SUPPORTED_TRANSLATION_LANGUAGES } from '../shared/aiValidation';
+import {
+  addDaysIsoSafe,
+  calculateBookingTotal,
+  calculateNights,
+  formatCurrencyINR,
+  isValidIsoDate,
+  validateBookingDateRange,
+} from '../shared/rules';
 import type { Hotel, RoomType, User } from '../shared/types';
 import type { PublicSection } from './Layout';
+import { IsoComplianceLandingSection, IsoCompliancePage } from './IsoComplianceSection';
+import { SafeImage } from './SafeImage';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
 function addDaysIso(base: string, days: number): string {
-  const dt = new Date(`${base}T00:00:00Z`);
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
-}
-
-function SafeImage({ src, alt, className }: { src: string; alt: string; className: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed || !src) {
-    return (
-      <div className={`${className} bg-gradient-to-br from-[#14213D] to-[#0F9D92] flex flex-col items-center justify-center text-white p-4`}>
-        <Building2 className="w-8 h-8 opacity-80 mb-2" />
-        <span className="text-xs font-medium text-center opacity-90">{alt}</span>
-      </div>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className={className}
-    />
-  );
+  return addDaysIsoSafe(base, days, todayIso());
 }
 
 export function PublicSite({
@@ -75,13 +62,30 @@ export function PublicSite({
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
   const [specialRequests, setSpecialRequests] = useState('');
   const [submittingBooking, setSubmittingBooking] = useState(false);
+  const [targetLang, setTargetLang] = useState('Hindi');
+  const [translatingProperty, setTranslatingProperty] = useState(false);
+  const [translatedLang, setTranslatedLang] = useState<string | null>(null);
+  const [translatedCopy, setTranslatedCopy] = useState<Record<string, string>>({});
+
+  // Partner property application state
+  const [pName, setPName] = useState('');
+  const [pCity, setPCity] = useState('');
+  const [pAddress, setPAddress] = useState('');
+  const [pStar, setPStar] = useState('4');
+  const [pPhone, setPPhone] = useState('');
+  const [pEmail, setPEmail] = useState('');
+  const [pDesc, setPDesc] = useState('');
+  const [submittingPartner, setSubmittingPartner] = useState(false);
+  const [partnerSubmittedName, setPartnerSubmittedName] = useState<string | null>(null);
+
+  const hasSearchedRef = useRef(false);
 
   async function loadFeatured() {
     setLoadingList(true);
     try {
-      const res = await apiRequest<{ hotels: Hotel[]; cities: string[] }>('/api/public/landing');
-      setFeaturedHotels(res.hotels);
-      setCities(res.cities);
+      const res = await apiRequest<{ hotels?: Hotel[]; cities?: string[] }>('/api/public/landing');
+      setFeaturedHotels(Array.isArray(res.hotels) ? res.hotels : []);
+      setCities(Array.isArray(res.cities) ? res.cities : []);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Unable to load hotels.');
     } finally {
@@ -90,17 +94,36 @@ export function PublicSite({
   }
 
   async function runHotelSearch(targetCity = cityFilter, targetIn = checkIn, targetOut = checkOut, targetGuests = guests) {
+    const safeIn = isValidIsoDate(targetIn) && targetIn >= today ? targetIn : today;
+    const safeOut =
+      isValidIsoDate(targetOut) && targetOut > safeIn ? targetOut : addDaysIso(safeIn, 2);
+    const safeGuests = Math.max(1, Math.min(12, Math.trunc(Number(targetGuests)) || 1));
+
+    if (safeIn !== checkIn) setCheckIn(safeIn);
+    if (safeOut !== checkOut) setCheckOut(safeOut);
+    if (safeGuests !== guests) setGuests(safeGuests);
+
+    hasSearchedRef.current = true;
     setLoadingList(true);
     try {
       const params = new URLSearchParams({
         city: targetCity,
-        check_in: targetIn,
-        check_out: targetOut,
-        guests: String(targetGuests),
+        check_in: safeIn,
+        check_out: safeOut,
+        guests: String(safeGuests),
       });
-      const res = await apiRequest<{ hotels: Hotel[]; cities: string[] }>(`/api/hotels?${params.toString()}`);
-      setSearchResults(res.hotels);
-      setCities(res.cities);
+      const res = await apiRequest<{
+        hotels?: Hotel[];
+        cities?: string[];
+        filters?: { check_in: string; check_out: string; guests: number };
+      }>(`/api/hotels?${params.toString()}`);
+      setSearchResults(Array.isArray(res.hotels) ? res.hotels : []);
+      setCities(Array.isArray(res.cities) ? res.cities : []);
+      if (res.filters) {
+        setCheckIn(res.filters.check_in);
+        setCheckOut(res.filters.check_out);
+        setGuests(res.filters.guests);
+      }
       setSection('hotels');
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Hotel search failed.');
@@ -110,22 +133,29 @@ export function PublicSite({
   }
 
   async function openHotelDetail(hotelId: number, targetIn = checkIn, targetOut = checkOut, targetGuests = guests) {
+    const safeIn = isValidIsoDate(targetIn) && targetIn >= today ? targetIn : today;
+    const safeOut =
+      isValidIsoDate(targetOut) && targetOut > safeIn ? targetOut : addDaysIso(safeIn, 2);
+    const safeGuests = Math.max(1, Math.min(12, Math.trunc(Number(targetGuests)) || 1));
+
     setLoadingList(true);
     try {
       const params = new URLSearchParams({
-        check_in: targetIn,
-        check_out: targetOut,
-        guests: String(targetGuests),
+        check_in: safeIn,
+        check_out: safeOut,
+        guests: String(safeGuests),
       });
       const res = await apiRequest<{
         hotel: Hotel;
-        roomTypes: RoomType[];
+        roomTypes?: RoomType[];
         check_in: string;
         check_out: string;
         guests: number;
       }>(`/api/hotels/${hotelId}?${params.toString()}`);
       setSelectedHotel(res.hotel);
-      setRoomTypes(res.roomTypes);
+      setRoomTypes(Array.isArray(res.roomTypes) ? res.roomTypes : []);
+      setTranslatedLang(null);
+      setTranslatedCopy({});
       setCheckIn(res.check_in);
       setCheckOut(res.check_out);
       setGuests(res.guests);
@@ -142,14 +172,21 @@ export function PublicSite({
   }, []);
 
   useEffect(() => {
-    if (section === 'hotels' && searchResults.length === 0) {
+    if (section === 'hotels' && !hasSearchedRef.current) {
       runHotelSearch();
     }
   }, [section]);
 
   function handleDateChange(newIn: string) {
+    if (!newIn) {
+      setCheckIn(today);
+      if (checkOut <= today) {
+        setCheckOut(addDaysIso(today, 1));
+      }
+      return;
+    }
     setCheckIn(newIn);
-    if (checkOut <= newIn) {
+    if (isValidIsoDate(newIn) && (!isValidIsoDate(checkOut) || checkOut <= newIn)) {
       setCheckOut(addDaysIso(newIn, 1));
     }
   }
@@ -157,6 +194,11 @@ export function PublicSite({
   async function handleSubmitBooking(e: FormEvent) {
     e.preventDefault();
     if (!selectedHotel || !selectedRoomType) return;
+    const dateErr = validateBookingDateRange(checkIn, checkOut, todayIso());
+    if (dateErr) {
+      notify('error', dateErr);
+      return;
+    }
     if (!currentUser || !token) {
       notify('info', 'Please sign in with a Guest account to complete your reservation.');
       onRequireAuth();
@@ -189,6 +231,229 @@ export function PublicSite({
     } finally {
       setSubmittingBooking(false);
     }
+  }
+
+  async function handlePartnerSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmittingPartner(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/public/hotel-applications', {
+        method: 'POST',
+        body: {
+          name: pName,
+          city: pCity,
+          address: pAddress,
+          star_rating: Number(pStar),
+          phone: pPhone,
+          email: pEmail,
+          description: pDesc,
+        },
+      });
+      notify('success', res.message);
+      setPartnerSubmittedName(pName.trim());
+      setPName('');
+      setPCity('');
+      setPAddress('');
+      setPStar('4');
+      setPPhone('');
+      setPEmail('');
+      setPDesc('');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to submit property application.');
+    } finally {
+      setSubmittingPartner(false);
+    }
+  }
+
+  // ===========================================================================
+  // DEDICATED ISO STANDARDS & QUALITY COMPLIANCE VIEW
+  // ===========================================================================
+  if (section === 'compliance') {
+    return <IsoCompliancePage onBackHome={() => setSection('landing')} />;
+  }
+
+  // ===========================================================================
+  // PARTNER PROPERTY APPLICATION VIEW
+  // ===========================================================================
+  if (section === 'partner') {
+    return (
+      <div className="max-w-3xl mx-auto px-6 py-12 space-y-6">
+        <button
+          type="button"
+          onClick={() => {
+            setPartnerSubmittedName(null);
+            setSection('landing');
+          }}
+          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" /> Back to Home
+        </button>
+
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-6">
+          <div>
+            <p className="text-xs font-semibold text-teal-700">Partner Property Onboarding</p>
+            <h1 className="text-2xl font-bold text-slate-900 mt-1">List Your Hotel on StayEase</h1>
+            <p className="text-sm text-slate-600 mt-2">
+              Submit your property details for Platform Admin verification. Once approved, your assigned Hotel Manager can configure room categories, rates, and housekeeping staff.
+            </p>
+          </div>
+
+          {partnerSubmittedName ? (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-6 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-800 font-bold text-base">
+                <CheckCircle2 className="w-5 h-5" aria-hidden="true" /> Application Received
+              </div>
+              <p className="text-sm text-emerald-900">
+                <span className="font-semibold">{partnerSubmittedName}</span> has been queued as{' '}
+                <span className="font-semibold">Pending</span> for Platform Admin approval.
+              </p>
+              <div className="flex flex-wrap gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPartnerSubmittedName(null)}
+                  className="px-4 py-2 text-xs font-semibold text-emerald-900 border border-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                >
+                  Submit Another Property
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartnerSubmittedName(null);
+                    setSection('hotels');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                >
+                  Browse Active Hotels
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handlePartnerSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="partner-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Property Name
+                  </label>
+                  <input
+                    id="partner-name"
+                    type="text"
+                    required
+                    minLength={3}
+                    value={pName}
+                    onChange={(e) => setPName(e.target.value)}
+                    placeholder="e.g. Bayview Boutique Suites"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="partner-city" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    City
+                  </label>
+                  <input
+                    id="partner-city"
+                    type="text"
+                    required
+                    minLength={2}
+                    value={pCity}
+                    onChange={(e) => setPCity(e.target.value)}
+                    placeholder="e.g. Kochi"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-2">
+                  <label htmlFor="partner-address" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Street Address
+                  </label>
+                  <input
+                    id="partner-address"
+                    type="text"
+                    required
+                    minLength={5}
+                    value={pAddress}
+                    onChange={(e) => setPAddress(e.target.value)}
+                    placeholder="Full street address"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="partner-star" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Star Rating
+                  </label>
+                  <select
+                    id="partner-star"
+                    value={pStar}
+                    onChange={(e) => setPStar(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  >
+                    {[5, 4, 3, 2, 1].map((s) => (
+                      <option key={s} value={s}>
+                        {s} Star
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="partner-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Front Desk Phone
+                  </label>
+                  <input
+                    id="partner-phone"
+                    type="text"
+                    required
+                    value={pPhone}
+                    onChange={(e) => setPPhone(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="partner-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Official Contact Email
+                  </label>
+                  <input
+                    id="partner-email"
+                    type="email"
+                    required
+                    value={pEmail}
+                    onChange={(e) => setPEmail(e.target.value)}
+                    placeholder="desk@property.com"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="partner-desc" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Property Description
+                </label>
+                <textarea
+                  id="partner-desc"
+                  rows={3}
+                  value={pDesc}
+                  onChange={(e) => setPDesc(e.target.value)}
+                  placeholder="Describe signature rooms, location highlights, and guest amenities..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingPartner}
+                className="w-full py-3 px-6 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                {submittingPartner ? 'Submitting Application...' : 'Submit Property for Admin Approval'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
   }
 
   // ===========================================================================
@@ -353,12 +618,85 @@ export function PublicSite({
           </div>
           <div className="lg:col-span-7 p-8 flex flex-col justify-between">
             <div>
-              <div className="text-xs font-medium text-slate-500">
-                {selectedHotel.city} · {selectedHotel.star_rating}.0 Star Property
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs font-medium text-slate-500">
+                  {selectedHotel.city} · {selectedHotel.star_rating}.0 Star Property
+                  {translatedLang ? ` · Translated to ${translatedLang}` : ''}
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="hotel-translate-lang" className="sr-only">
+                    Translate property language
+                  </label>
+                  <select
+                    id="hotel-translate-lang"
+                    value={targetLang}
+                    onChange={(e) => setTargetLang(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-700"
+                  >
+                    {SUPPORTED_TRANSLATION_LANGUAGES.filter((l) => l !== 'English').map((lang) => (
+                      <option key={lang} value={lang}>
+                        {lang}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={translatingProperty}
+                    onClick={async () => {
+                      setTranslatingProperty(true);
+                      try {
+                        const texts: Record<string, string> = {
+                          hotelDesc: selectedHotel.description,
+                          hotelAddr: selectedHotel.address,
+                        };
+                        for (const rt of roomTypes) {
+                          texts[`rtDesc_${rt.id}`] = rt.description;
+                          texts[`rtAmen_${rt.id}`] = rt.amenities;
+                        }
+                        const res = await apiRequest<{
+                          targetLanguage: string;
+                          translations: Record<string, string>;
+                        }>('/api/ai/translate', {
+                          method: 'POST',
+                          body: { texts, targetLanguage: targetLang },
+                        });
+                        setTranslatedCopy(res.translations);
+                        setTranslatedLang(res.targetLanguage);
+                      } catch (err) {
+                        notify(
+                          'error',
+                          err instanceof Error ? err.message : 'Unable to translate property details.'
+                        );
+                      } finally {
+                        setTranslatingProperty(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Languages className="w-3.5 h-3.5 shrink-0" />
+                    <span>{translatingProperty ? 'Translating...' : 'Translate Listing'}</span>
+                  </button>
+                  {translatedLang && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTranslatedLang(null);
+                        setTranslatedCopy({});
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                    >
+                      Original
+                    </button>
+                  )}
+                </div>
               </div>
               <h1 className="text-3xl font-bold text-slate-900 mt-2">{selectedHotel.name}</h1>
-              <p className="text-sm text-slate-600 mt-1">{selectedHotel.address}</p>
-              <p className="text-sm text-slate-700 mt-4 leading-relaxed">{selectedHotel.description}</p>
+              <p className="text-sm text-slate-600 mt-1">
+                {translatedLang && translatedCopy.hotelAddr ? translatedCopy.hotelAddr : selectedHotel.address}
+              </p>
+              <p className="text-sm text-slate-700 mt-4 leading-relaxed">
+                {translatedLang && translatedCopy.hotelDesc ? translatedCopy.hotelDesc : selectedHotel.description}
+              </p>
             </div>
             <div className="pt-6 mt-6 border-t border-slate-200 flex flex-wrap gap-6 text-xs text-slate-600">
               <span>Phone: {selectedHotel.phone}</span>
@@ -447,8 +785,16 @@ export function PublicSite({
                           </span>
                         </div>
                         <h3 className="text-lg font-bold text-slate-900 mt-1.5">{rt.name}</h3>
-                        <p className="text-sm text-slate-600 mt-2">{rt.description}</p>
-                        <p className="text-xs text-teal-700 mt-3">{rt.amenities}</p>
+                        <p className="text-sm text-slate-600 mt-2">
+                          {translatedLang && translatedCopy[`rtDesc_${rt.id}`]
+                            ? translatedCopy[`rtDesc_${rt.id}`]
+                            : rt.description}
+                        </p>
+                        <p className="text-xs text-teal-700 mt-3">
+                          {translatedLang && translatedCopy[`rtAmen_${rt.id}`]
+                            ? translatedCopy[`rtAmen_${rt.id}`]
+                            : rt.amenities}
+                        </p>
                       </div>
                       <div className="pt-4 mt-5 border-t border-slate-200 flex items-center justify-between">
                         <div>
@@ -676,6 +1022,13 @@ export function PublicSite({
               >
                 Explore Active Hotels
               </button>
+              <button
+                type="button"
+                onClick={() => setSection('partner')}
+                className="px-6 py-3 text-sm font-semibold text-white border border-white/30 hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+              >
+                List Your Property
+              </button>
               {!currentUser && (
                 <button
                   type="button"
@@ -852,6 +1205,8 @@ export function PublicSite({
           </div>
         </div>
       </section>
+
+      <IsoComplianceLandingSection onOpenPage={() => setSection('compliance')} />
     </div>
   );
 }

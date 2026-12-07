@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Building2,
   CalendarCheck,
@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   Search,
+  ShieldCheck,
   Sparkles,
   Tag,
   UserCircle,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { User } from '../shared/types';
 
-export type PublicSection = 'landing' | 'hotels' | 'hotel-detail' | 'book' | 'auth';
+export type PublicSection = 'landing' | 'hotels' | 'hotel-detail' | 'book' | 'partner' | 'compliance' | 'auth';
 
 export function PublicShell({
   currentUser,
@@ -31,6 +32,13 @@ export function PublicShell({
 }) {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:bg-[#14213D] focus:text-white focus:rounded-lg focus:text-xs focus:font-semibold"
+      >
+        Skip to main content
+      </a>
+
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
@@ -52,7 +60,8 @@ export function PublicShell({
             </button>
             <a
               href="#capabilities"
-              onClick={() => {
+              onClick={(e) => {
+                e.preventDefault();
                 onNavigate('landing');
                 setTimeout(() => document.getElementById('capabilities')?.scrollIntoView({ behavior: 'smooth' }), 60);
               }}
@@ -60,16 +69,20 @@ export function PublicShell({
             >
               Operations
             </a>
-            <a
-              href="#workflow"
-              onClick={() => {
-                onNavigate('landing');
-                setTimeout(() => document.getElementById('workflow')?.scrollIntoView({ behavior: 'smooth' }), 60);
-              }}
-              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              onClick={() => onNavigate('compliance')}
+              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Workflow
-            </a>
+              ISO Standards
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('partner')}
+              className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              List Property
+            </button>
             <button
               type="button"
               onClick={() => (currentUser ? onOpenDashboard() : onNavigate('auth'))}
@@ -101,7 +114,9 @@ export function PublicShell({
         </div>
       </header>
 
-      <main className="flex-1">{children}</main>
+      <main id="main-content" tabIndex={-1} className="flex-1 outline-none">
+        {children}
+      </main>
 
       <footer className="bg-[#14213D] text-slate-300 border-t border-slate-800 mt-16">
         <div className="max-w-7xl mx-auto px-6 py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
@@ -112,10 +127,16 @@ export function PublicShell({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-6 text-xs text-slate-400">
-            <button type="button" onClick={() => onNavigate('hotels')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => onNavigate('hotels')} className="hover:text-white transition-colors cursor-pointer">
               Explore Hotels
             </button>
-            <button type="button" onClick={() => onNavigate('auth')} className="hover:text-white transition-colors">
+            <button type="button" onClick={() => onNavigate('compliance')} className="hover:text-white transition-colors cursor-pointer">
+              ISO Compliance
+            </button>
+            <button type="button" onClick={() => onNavigate('partner')} className="hover:text-white transition-colors cursor-pointer">
+              List Your Property
+            </button>
+            <button type="button" onClick={() => onNavigate('auth')} className="hover:text-white transition-colors cursor-pointer">
               Portal Sign In
             </button>
             <span>Copyright 2026 StayEase Hospitality</span>
@@ -129,7 +150,7 @@ export function PublicShell({
 export interface NavItem {
   id: string;
   label: string;
-  icon: 'dashboard' | 'hotels' | 'users' | 'bookings' | 'room-types' | 'rooms' | 'guests' | 'housekeeping' | 'search' | 'profile' | 'history';
+  icon: 'dashboard' | 'hotels' | 'users' | 'bookings' | 'room-types' | 'rooms' | 'guests' | 'housekeeping' | 'search' | 'profile' | 'history' | 'shield';
 }
 
 function renderIcon(icon: NavItem['icon']) {
@@ -157,6 +178,8 @@ function renderIcon(icon: NavItem['icon']) {
       return <UserCircle className={cls} />;
     case 'history':
       return <CalendarCheck className={cls} />;
+    case 'shield':
+      return <ShieldCheck className={cls} />;
   }
 }
 
@@ -180,6 +203,15 @@ export function DashboardShell({
   children: ReactNode;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMobileOpen(false);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
 
   const sidebarContent = (
     <div className="flex flex-col h-full p-4">
@@ -218,6 +250,7 @@ export function DashboardShell({
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 onSelectTab(item.id);
                 setMobileOpen(false);
@@ -258,16 +291,30 @@ export function DashboardShell({
 
   return (
     <div className="min-h-screen flex bg-[#F1F5F9] text-slate-900">
+      <a
+        href="#workspace-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:bg-[#14213D] focus:text-white focus:rounded-lg focus:text-xs focus:font-semibold"
+      >
+        Skip to workspace content
+      </a>
+
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 bg-[#14213D] shrink-0">{sidebarContent}</aside>
+      <aside className="hidden lg:block w-64 bg-[#14213D] shrink-0 sticky top-0 h-screen overflow-y-auto">
+        {sidebarContent}
+      </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 bg-[#14213D] h-full shadow-2xl">{sidebarContent}</div>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation menu"
+          className="fixed inset-0 z-50 lg:hidden flex"
+        >
+          <div className="w-64 bg-[#14213D] h-full shadow-2xl overflow-y-auto">{sidebarContent}</div>
           <button
             type="button"
-            aria-label="Close overlay"
+            aria-label="Close navigation menu overlay"
             onClick={() => setMobileOpen(false)}
             className="flex-1 bg-slate-950/50"
           />
@@ -282,6 +329,7 @@ export function DashboardShell({
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileOpen}
               className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700"
             >
               <Menu className="w-5 h-5" />
@@ -291,7 +339,9 @@ export function DashboardShell({
           <div className="text-xs text-slate-600 hidden sm:block truncate">{user.email}</div>
         </header>
 
-        <main className="p-6 max-w-7xl w-full mx-auto flex-1">{children}</main>
+        <main id="workspace-main" tabIndex={-1} className="p-6 max-w-7xl w-full mx-auto flex-1 outline-none">
+          {children}
+        </main>
       </div>
     </div>
   );

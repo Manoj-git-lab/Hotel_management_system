@@ -5,10 +5,14 @@ import {
   calculateNights,
   canCheckIn,
   canCheckOut,
+  nextRoomStatusOnTaskTransition,
+  parsePositiveInt,
   validateBookingDateRange,
 } from '../src/shared/rules';
 import type { UserRole } from '../src/shared/types';
 import {
+  bumpUserTokenVersion,
+  createRateLimiter,
   hashPassword,
   requireAuth,
   requireRole,
@@ -17,9 +21,23 @@ import {
   type AuthenticatedRequest,
 } from './auth';
 import { getDb, withTransaction } from './db';
+import { registerAiRoutes } from './ai';
+import { registerComplianceRoutes } from './complianceRoutes';
 
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const PHONE_RE = /^[0-9+\-\s()]{7,20}$/;
+
+function asTrimmedString(val: unknown): string {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function asRawString(val: unknown): string {
+  return typeof val === 'string' ? val : '';
+}
+
+function escapeLike(term: string): string {
+  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -33,7 +51,14 @@ function addDaysIso(baseIso: string, days: number): string {
 
 function isSafeImageUrl(url: string): boolean {
   if (!url) return true;
-  return url.startsWith('/src/assets/') || url.startsWith('https://') || url.startsWith('http://');
+  if (url.length > 500 || /[\s\u0000-\u001F<>'"]/.test(url)) return false;
+  if (url.startsWith('/src/assets/')) return !url.includes('..');
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 function sendSqlError(res: Response, err: unknown): void {
@@ -46,8 +71,34 @@ function sendSqlError(res: Response, err: unknown): void {
     res.status(409).json({ error: 'Cannot complete operation because linked records exist.' });
     return;
   }
-  res.status(500).json({ error: msg });
+  console.error('Database error:', err);
+  res.status(500).json({ error: 'An unexpected database error occurred.' });
 }
+
+const loginLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxAttempts: 25,
+  message: 'Too many sign-in attempts. Please wait a moment before trying again.',
+});
+
+const loginAccountLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxAttempts: 15,
+  keyFn: (req) => asTrimmedString(req.body?.email).toLowerCase().slice(0, 160) || 'anonymous',
+  message: 'Too many sign-in attempts for this account. Please wait a few minutes and try again.',
+});
+
+const registerLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxAttempts: 15,
+  message: 'Too many registration requests. Please try again later.',
+});
+
+const partnerAppLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxAttempts: 10,
+  message: 'Too many property applications submitted. Please try again later.',
+});
 
 export function registerRoutes(app: Express): void {
   app.get('/api/health', (_req, res) => {
@@ -83,11 +134,11 @@ export function registerRoutes(app: Express): void {
 
   app.get('/api/hotels', (req, res) => {
     const db = getDb();
-    const city = String(req.query.city || '').trim().toLowerCase();
+    const city = asTrimmedString(req.query.city).toLowerCase().slice(0, 80);
     const guests = Math.max(1, Math.min(12, Number(req.query.guests) || 1));
     const today = todayIso();
-    let checkIn = String(req.query.check_in || today).trim();
-    let checkOut = String(req.query.check_out || addDaysIso(today, 2)).trim();
+    let checkIn = asTrimmedString(req.query.check_in) || today;
+    let checkOut = asTrimmedString(req.query.check_out) || addDaysIso(today, 2);
 
     if (validateBookingDateRange(checkIn, checkOut, today)) {
       checkIn = today;
@@ -105,9 +156,10 @@ export function registerRoutes(app: Express): void {
                 WHERE r.hotel_id = h.id
                   AND r.status <> 'maintenance'
                   AND rt2.capacity >= ?
-                  AND r.id NOT IN (
-                    SELECT b.room_id FROM bookings b
-                     WHERE b.status IN ('pending', 'confirmed', 'checked_in')
+                  AND NOT EXISTS (
+                    SELECT 1 FROM bookings b
+                     WHERE b.room_id = r.id
+                       AND b.status IN ('pending', 'confirmed', 'checked_in')
                        AND b.check_in_date < ?
                        AND b.check_out_date > ?
                   )
@@ -117,8 +169,9 @@ export function registerRoutes(app: Express): void {
        WHERE h.status = 'active'
     `;
     if (city) {
-      sql += ` AND (LOWER(h.city) LIKE ? OR LOWER(h.name) LIKE ? OR LOWER(h.address) LIKE ?)`;
-      params.push(`%${city}%`, `%${city}%`, `%${city}%`);
+      const escapedCity = `%${escapeLike(city)}%`;
+      sql += ` AND (LOWER(h.city) LIKE ? ESCAPE '\\' OR LOWER(h.name) LIKE ? ESCAPE '\\' OR LOWER(h.address) LIKE ? ESCAPE '\\')`;
+      params.push(escapedCity, escapedCity, escapedCity);
     }
     sql += `
        GROUP BY h.id
@@ -134,13 +187,17 @@ export function registerRoutes(app: Express): void {
     res.json({
       hotels,
       cities: citiesRows.map((c) => c.city),
-      filters: { city: req.query.city || '', check_in: checkIn, check_out: checkOut, guests },
+      filters: { city: asTrimmedString(req.query.city).slice(0, 80), check_in: checkIn, check_out: checkOut, guests },
     });
   });
 
   app.get('/api/hotels/:id', (req, res) => {
     const db = getDb();
-    const hotelId = Number(req.params.id);
+    const hotelId = parsePositiveInt(req.params.id);
+    if (!hotelId) {
+      res.status(400).json({ error: 'Invalid hotel ID.' });
+      return;
+    }
     const today = todayIso();
     let checkIn = String(req.query.check_in || today).trim();
     let checkOut = String(req.query.check_out || addDaysIso(today, 2)).trim();
@@ -169,9 +226,10 @@ export function registerRoutes(app: Express): void {
                    WHERE r.room_type_id = rt.id
                      AND r.hotel_id = rt.hotel_id
                      AND r.status <> 'maintenance'
-                     AND r.id NOT IN (
-                       SELECT b.room_id FROM bookings b
-                        WHERE b.status IN ('pending', 'confirmed', 'checked_in')
+                     AND NOT EXISTS (
+                       SELECT 1 FROM bookings b
+                        WHERE b.room_id = r.id
+                          AND b.status IN ('pending', 'confirmed', 'checked_in')
                           AND b.check_in_date < ?
                           AND b.check_out_date > ?
                      )
@@ -192,11 +250,55 @@ export function registerRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
+  app.post('/api/public/hotel-applications', partnerAppLimiter, (req, res) => {
+    const name = asTrimmedString(req.body?.name);
+    const city = asTrimmedString(req.body?.city);
+    const address = asTrimmedString(req.body?.address);
+    const description = asTrimmedString(req.body?.description) || `${name} — hospitality partner application.`;
+    const star_rating = Number(req.body?.star_rating);
+    const phone = asTrimmedString(req.body?.phone);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
 
-    if (!EMAIL_RE.test(email) || !password) {
+    if (
+      name.length < 3 ||
+      name.length > 120 ||
+      city.length < 2 ||
+      city.length > 80 ||
+      address.length < 5 ||
+      address.length > 250 ||
+      description.length > 1500 ||
+      !Number.isInteger(star_rating) ||
+      star_rating < 1 ||
+      star_rating > 5 ||
+      email.length > 160 ||
+      !EMAIL_RE.test(email) ||
+      !PHONE_RE.test(phone)
+    ) {
+      res.status(400).json({ error: 'Provide valid property name, city, street address, star rating (1–5), phone, and email.' });
+      return;
+    }
+
+    try {
+      const result = getDb()
+        .prepare(
+          `INSERT INTO hotels (name, city, address, description, star_rating, phone, email, image_url, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '/src/assets/images/hero_resort_oceanfront_1796315111757.jpg', 'pending')`
+        )
+        .run(name, city, address, description, star_rating, phone, email);
+      res.status(201).json({
+        id: Number(result.lastInsertRowid),
+        message: 'Property application submitted for Admin review and approval.',
+      });
+    } catch (err) {
+      sendSqlError(res, err);
+    }
+  });
+
+  app.post('/api/auth/login', loginLimiter, loginAccountLimiter, (req, res) => {
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const password = asRawString(req.body?.password);
+
+    if (!email || email.length > 160 || !EMAIL_RE.test(email) || !password || password.length > 128) {
       res.status(400).json({ error: 'Enter a valid email address and password.' });
       return;
     }
@@ -204,7 +306,7 @@ export function registerRoutes(app: Express): void {
     const db = getDb();
     const user = db
       .prepare(
-        `SELECT u.id, u.full_name, u.email, u.phone, u.password_hash, u.role, u.hotel_id, u.is_active,
+        `SELECT u.id, u.full_name, u.email, u.phone, u.password_hash, u.role, u.hotel_id, u.is_active, u.token_version,
                 h.name AS hotel_name, h.city AS hotel_city
            FROM users u
            LEFT JOIN hotels h ON h.id = u.hotel_id
@@ -221,7 +323,7 @@ export function registerRoutes(app: Express): void {
       return;
     }
 
-    const token = signSessionToken(Number(user.id), user.role as UserRole);
+    const token = signSessionToken(Number(user.id), user.role as UserRole, Number(user.token_version ?? 1));
     res.json({
       token,
       user: {
@@ -238,17 +340,17 @@ export function registerRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/register', (req, res) => {
-    const full_name = String(req.body?.full_name || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const phone = String(req.body?.phone || '').trim();
-    const password = String(req.body?.password || '');
+  app.post('/api/auth/register', registerLimiter, (req, res) => {
+    const full_name = asTrimmedString(req.body?.full_name);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const phone = asTrimmedString(req.body?.phone);
+    const password = asRawString(req.body?.password);
 
-    if (full_name.length < 2) {
-      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
+    if (full_name.length < 2 || full_name.length > 100) {
+      res.status(400).json({ error: 'Full name must be between 2 and 100 characters.' });
       return;
     }
-    if (!EMAIL_RE.test(email)) {
+    if (email.length > 160 || !EMAIL_RE.test(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
@@ -256,8 +358,8 @@ export function registerRoutes(app: Express): void {
       res.status(400).json({ error: 'Please enter a valid phone number.' });
       return;
     }
-    if (password.length < 8) {
-      res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters long.' });
       return;
     }
 
@@ -265,12 +367,12 @@ export function registerRoutes(app: Express): void {
     try {
       const result = db
         .prepare(
-          `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active)
-           VALUES (?, ?, ?, ?, 'guest', NULL, 1)`
+          `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active, token_version)
+           VALUES (?, ?, ?, ?, 'guest', NULL, 1, 1)`
         )
         .run(full_name, email, phone, hashPassword(password));
       const newId = Number(result.lastInsertRowid);
-      const token = signSessionToken(newId, 'guest');
+      const token = signSessionToken(newId, 'guest', 1);
       res.status(201).json({
         token,
         user: {
@@ -290,8 +392,48 @@ export function registerRoutes(app: Express): void {
     }
   });
 
+  app.post('/api/auth/logout', requireAuth, (req: AuthenticatedRequest, res) => {
+    bumpUserTokenVersion(req.currentUser!.id);
+    res.json({ message: 'Signed out securely.' });
+  });
+
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
     res.json({ user: req.currentUser });
+  });
+
+  app.patch('/api/account/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+    const full_name = asTrimmedString(req.body?.full_name);
+    const phone = asTrimmedString(req.body?.phone);
+    if (full_name.length < 2 || full_name.length > 100 || !PHONE_RE.test(phone)) {
+      res.status(400).json({ error: 'Enter a valid full name and phone number.' });
+      return;
+    }
+    getDb()
+      .prepare(`UPDATE users SET full_name = ?, phone = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(full_name, phone, req.currentUser!.id);
+    res.json({ message: 'Profile updated successfully.' });
+  });
+
+  app.patch('/api/account/password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const current_password = asRawString(req.body?.current_password);
+    const new_password = asRawString(req.body?.new_password);
+    if (new_password.length < 8 || new_password.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters long.' });
+      return;
+    }
+    const db = getDb();
+    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.currentUser!.id) as { password_hash: string };
+    if (!current_password || current_password.length > 128 || !verifyPassword(current_password, row.password_hash)) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      hashPassword(new_password),
+      req.currentUser!.id
+    );
+    const nextVersion = bumpUserTokenVersion(req.currentUser!.id);
+    const token = signSessionToken(req.currentUser!.id, req.currentUser!.role, nextVersion);
+    res.json({ message: 'Password changed successfully.', token });
   });
 
   // ===========================================================================
@@ -367,18 +509,32 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/admin/hotels', requireRole('admin'), (req, res) => {
-    const name = String(req.body?.name || '').trim();
-    const city = String(req.body?.city || '').trim();
-    const address = String(req.body?.address || '').trim();
-    const description = String(req.body?.description || '').trim() || name;
+    const name = asTrimmedString(req.body?.name);
+    const city = asTrimmedString(req.body?.city);
+    const address = asTrimmedString(req.body?.address);
+    const description = asTrimmedString(req.body?.description) || name;
     const star_rating = Number(req.body?.star_rating);
-    const phone = String(req.body?.phone || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const phone = asTrimmedString(req.body?.phone);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
     const image_url =
-      String(req.body?.image_url || '').trim() || '/src/assets/images/hero_resort_oceanfront_1796315111757.jpg';
+      asTrimmedString(req.body?.image_url) || '/src/assets/images/hero_resort_oceanfront_1796315111757.jpg';
     const status = ['pending', 'active', 'suspended'].includes(req.body?.status) ? req.body.status : 'active';
 
-    if (!name || !city || !address || !Number.isInteger(star_rating) || star_rating < 1 || star_rating > 5 || !EMAIL_RE.test(email) || !PHONE_RE.test(phone)) {
+    if (
+      !name ||
+      name.length > 120 ||
+      !city ||
+      city.length > 80 ||
+      !address ||
+      address.length > 250 ||
+      description.length > 1500 ||
+      !Number.isInteger(star_rating) ||
+      star_rating < 1 ||
+      star_rating > 5 ||
+      email.length > 160 ||
+      !EMAIL_RE.test(email) ||
+      !PHONE_RE.test(phone)
+    ) {
       res.status(400).json({ error: 'Provide valid hotel name, city, address, rating (1–5), phone, and email.' });
       return;
     }
@@ -402,45 +558,67 @@ export function registerRoutes(app: Express): void {
   });
 
   app.put('/api/admin/hotels/:id', requireRole('admin'), (req, res) => {
-    const hotelId = Number(req.params.id);
-    const name = String(req.body?.name || '').trim();
-    const city = String(req.body?.city || '').trim();
-    const address = String(req.body?.address || '').trim();
-    const description = String(req.body?.description || '').trim() || name;
+    const hotelId = parsePositiveInt(req.params.id);
+    if (!hotelId) {
+      res.status(400).json({ error: 'Invalid hotel ID.' });
+      return;
+    }
+    const name = asTrimmedString(req.body?.name);
+    const city = asTrimmedString(req.body?.city);
+    const address = asTrimmedString(req.body?.address);
+    const description = asTrimmedString(req.body?.description) || name;
     const star_rating = Number(req.body?.star_rating);
-    const phone = String(req.body?.phone || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const image_url =
-      String(req.body?.image_url || '').trim() || '/src/assets/images/hero_resort_oceanfront_1796315111757.jpg';
+    const phone = asTrimmedString(req.body?.phone);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const requestedImage = asTrimmedString(req.body?.image_url);
     const status = ['pending', 'active', 'suspended'].includes(req.body?.status) ? req.body.status : 'active';
 
-    if (!name || !city || !address || !Number.isInteger(star_rating) || star_rating < 1 || star_rating > 5 || !EMAIL_RE.test(email) || !PHONE_RE.test(phone)) {
+    if (
+      !name ||
+      name.length > 120 ||
+      !city ||
+      city.length > 80 ||
+      !address ||
+      address.length > 250 ||
+      description.length > 1500 ||
+      !Number.isInteger(star_rating) ||
+      star_rating < 1 ||
+      star_rating > 5 ||
+      email.length > 160 ||
+      !EMAIL_RE.test(email) ||
+      !PHONE_RE.test(phone)
+    ) {
       res.status(400).json({ error: 'Invalid hotel details.' });
       return;
     }
-    if (!isSafeImageUrl(image_url)) {
+    if (requestedImage && !isSafeImageUrl(requestedImage)) {
       res.status(400).json({ error: 'Invalid image URL scheme.' });
       return;
     }
 
     const db = getDb();
-    const info = db
-      .prepare(
-        `UPDATE hotels
-            SET name = ?, city = ?, address = ?, description = ?, star_rating = ?, phone = ?, email = ?, image_url = ?, status = ?, updated_at = datetime('now')
-          WHERE id = ?`
-      )
-      .run(name, city, address, description, star_rating, phone, email, image_url, status, hotelId);
-    if (info.changes === 0) {
+    const existing = db.prepare('SELECT image_url FROM hotels WHERE id = ?').get(hotelId) as { image_url: string } | undefined;
+    if (!existing) {
       res.status(404).json({ error: 'Hotel not found.' });
       return;
     }
+    const image_url = requestedImage || existing.image_url;
+
+    db.prepare(
+      `UPDATE hotels
+          SET name = ?, city = ?, address = ?, description = ?, star_rating = ?, phone = ?, email = ?, image_url = ?, status = ?, updated_at = datetime('now')
+        WHERE id = ?`
+    ).run(name, city, address, description, star_rating, phone, email, image_url, status, hotelId);
     res.json({ message: 'Hotel updated.' });
   });
 
   app.patch('/api/admin/hotels/:id/status', requireRole('admin'), (req, res) => {
-    const hotelId = Number(req.params.id);
-    const status = String(req.body?.status || '');
+    const hotelId = parsePositiveInt(req.params.id);
+    if (!hotelId) {
+      res.status(400).json({ error: 'Invalid hotel ID.' });
+      return;
+    }
+    const status = asTrimmedString(req.body?.status);
     if (!['pending', 'active', 'suspended'].includes(status)) {
       res.status(400).json({ error: 'Invalid status value.' });
       return;
@@ -456,8 +634,13 @@ export function registerRoutes(app: Express): void {
   });
 
   app.delete('/api/admin/hotels/:id', requireRole('admin'), (req, res) => {
+    const hotelId = parsePositiveInt(req.params.id);
+    if (!hotelId) {
+      res.status(400).json({ error: 'Invalid hotel ID.' });
+      return;
+    }
     try {
-      const info = getDb().prepare('DELETE FROM hotels WHERE id = ?').run(Number(req.params.id));
+      const info = getDb().prepare('DELETE FROM hotels WHERE id = ?').run(hotelId);
       if (info.changes === 0) {
         res.status(404).json({ error: 'Hotel not found.' });
         return;
@@ -469,8 +652,9 @@ export function registerRoutes(app: Express): void {
   });
 
   app.get('/api/admin/users', requireRole('admin'), (req, res) => {
-    const role = String(req.query.role || '');
-    const status = String(req.query.status || '');
+    const role = asTrimmedString(req.query.role);
+    const status = asTrimmedString(req.query.status);
+    const q = asTrimmedString(req.query.q).toLowerCase().slice(0, 100);
     const params: (string | number)[] = [];
     let sql = `
       SELECT u.id, u.full_name, u.email, u.phone, u.role, u.hotel_id, u.is_active, u.created_at,
@@ -485,6 +669,11 @@ export function registerRoutes(app: Express): void {
     }
     if (status === 'active') sql += ' AND u.is_active = 1';
     if (status === 'inactive') sql += ' AND u.is_active = 0';
+    if (q) {
+      const escapedQ = `%${escapeLike(q)}%`;
+      sql += " AND (LOWER(u.full_name) LIKE ? ESCAPE '\\' OR LOWER(u.email) LIKE ? ESCAPE '\\' OR LOWER(u.phone) LIKE ? ESCAPE '\\')";
+      params.push(escapedQ, escapedQ, escapedQ);
+    }
     sql += ' ORDER BY u.id DESC';
 
     const users = getDb().prepare(sql).all(...params);
@@ -492,13 +681,22 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/admin/users/manager', requireRole('admin'), (req, res) => {
-    const full_name = String(req.body?.full_name || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const phone = String(req.body?.phone || '').trim();
-    const password = String(req.body?.password || '');
-    const hotel_id = Number(req.body?.hotel_id);
+    const full_name = asTrimmedString(req.body?.full_name);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const phone = asTrimmedString(req.body?.phone);
+    const password = asRawString(req.body?.password);
+    const hotel_id = parsePositiveInt(req.body?.hotel_id);
 
-    if (full_name.length < 2 || !EMAIL_RE.test(email) || !PHONE_RE.test(phone) || password.length < 8 || !Number.isInteger(hotel_id) || hotel_id < 1) {
+    if (
+      full_name.length < 2 ||
+      full_name.length > 100 ||
+      email.length > 160 ||
+      !EMAIL_RE.test(email) ||
+      !PHONE_RE.test(phone) ||
+      password.length < 8 ||
+      password.length > 128 ||
+      !hotel_id
+    ) {
       res.status(400).json({ error: 'Provide valid manager details, 8+ char password, and a valid hotel.' });
       return;
     }
@@ -512,8 +710,8 @@ export function registerRoutes(app: Express): void {
 
     try {
       db.prepare(
-        `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active)
-         VALUES (?, ?, ?, ?, 'manager', ?, 1)`
+        `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active, token_version)
+         VALUES (?, ?, ?, ?, 'manager', ?, 1, 1)`
       ).run(full_name, email, phone, hashPassword(password), hotel_id);
       res.status(201).json({ message: 'Hotel Manager account created and assigned.' });
     } catch (err) {
@@ -522,8 +720,12 @@ export function registerRoutes(app: Express): void {
   });
 
   app.patch('/api/admin/users/:id/hotel', requireRole('admin'), (req, res) => {
-    const userId = Number(req.params.id);
-    const hotelId = Number(req.body?.hotel_id);
+    const userId = parsePositiveInt(req.params.id);
+    const hotelId = parsePositiveInt(req.body?.hotel_id);
+    if (!userId || !hotelId) {
+      res.status(400).json({ error: 'Invalid user or hotel ID.' });
+      return;
+    }
     const db = getDb();
     const user = db.prepare('SELECT id, role FROM users WHERE id = ?').get(userId) as { id: number; role: string } | undefined;
     if (!user || !['manager', 'housekeeping'].includes(user.role)) {
@@ -534,12 +736,19 @@ export function registerRoutes(app: Express): void {
       res.status(404).json({ error: 'Target hotel not found.' });
       return;
     }
-    db.prepare(`UPDATE users SET hotel_id = ?, updated_at = datetime('now') WHERE id = ?`).run(hotelId, userId);
+    db.prepare(`UPDATE users SET hotel_id = ?, token_version = COALESCE(token_version, 1) + 1, updated_at = datetime('now') WHERE id = ?`).run(
+      hotelId,
+      userId
+    );
     res.json({ message: 'Hotel assignment updated.' });
   });
 
   app.patch('/api/admin/users/:id/toggle', requireRole('admin'), (req: AuthenticatedRequest, res) => {
-    const userId = Number(req.params.id);
+    const userId = parsePositiveInt(req.params.id);
+    if (!userId) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
     if (userId === req.currentUser!.id) {
       res.status(400).json({ error: 'You cannot suspend your own Admin account.' });
       return;
@@ -551,13 +760,20 @@ export function registerRoutes(app: Express): void {
       return;
     }
     const nextVal = user.is_active ? 0 : 1;
-    db.prepare(`UPDATE users SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(nextVal, userId);
+    db.prepare(
+      `UPDATE users
+          SET is_active = ?,
+              token_version = COALESCE(token_version, 1) + 1,
+              updated_at = datetime('now')
+        WHERE id = ?`
+    ).run(nextVal, userId);
     res.json({ message: nextVal ? 'User activated.' : 'User suspended.' });
   });
 
   app.get('/api/admin/bookings', requireRole('admin'), (req, res) => {
     const hotelId = Number(req.query.hotel_id) || 0;
-    const status = String(req.query.status || '');
+    const status = asTrimmedString(req.query.status);
+    const q = asTrimmedString(req.query.q).toLowerCase().slice(0, 100);
     const params: (string | number)[] = [];
     let sql = `
       SELECT b.*, h.name AS hotel_name, h.city AS hotel_city,
@@ -570,13 +786,18 @@ export function registerRoutes(app: Express): void {
         JOIN users u ON u.id = b.guest_id
        WHERE 1=1
     `;
-    if (hotelId > 0) {
+    if (Number.isInteger(hotelId) && hotelId > 0) {
       sql += ' AND b.hotel_id = ?';
       params.push(hotelId);
     }
     if (['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled'].includes(status)) {
       sql += ' AND b.status = ?';
       params.push(status);
+    }
+    if (q) {
+      const escapedQ = `%${escapeLike(q)}%`;
+      sql += " AND (LOWER(b.booking_code) LIKE ? ESCAPE '\\' OR LOWER(u.full_name) LIKE ? ESCAPE '\\' OR LOWER(h.name) LIKE ? ESCAPE '\\')";
+      params.push(escapedQ, escapedQ, escapedQ);
     }
     sql += ' ORDER BY b.created_at DESC';
 
@@ -656,15 +877,28 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/manager/room-types', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const name = String(req.body?.name || '').trim();
-    const description = String(req.body?.description || '').trim() || name;
+    const name = asTrimmedString(req.body?.name);
+    const description = asTrimmedString(req.body?.description) || name;
     const base_price = Number(req.body?.base_price);
     const capacity = Number(req.body?.capacity);
-    const bed_type = String(req.body?.bed_type || 'Queen Bed').trim();
-    const amenities = String(req.body?.amenities || 'Free Wi-Fi, AC, Smart TV').trim();
-    const image_url = String(req.body?.image_url || '').trim() || '/src/assets/images/room_deluxe_ocean_1796315113610.jpg';
+    const bed_type = asTrimmedString(req.body?.bed_type) || 'Queen Bed';
+    const amenities = asTrimmedString(req.body?.amenities) || 'Free Wi-Fi, AC, Smart TV';
+    const image_url = asTrimmedString(req.body?.image_url) || '/src/assets/images/room_deluxe_ocean_1796315113610.jpg';
 
-    if (!name || Number.isNaN(base_price) || base_price <= 0 || !Number.isInteger(capacity) || capacity < 1 || capacity > 12) {
+    if (
+      !name ||
+      name.length > 100 ||
+      description.length > 1000 ||
+      bed_type.length > 60 ||
+      amenities.length > 400 ||
+      Number.isNaN(base_price) ||
+      !Number.isFinite(base_price) ||
+      base_price <= 0 ||
+      base_price > 1000000 ||
+      !Number.isInteger(capacity) ||
+      capacity < 1 ||
+      capacity > 12
+    ) {
       res.status(400).json({ error: 'Provide a valid room category name, positive rate, and guest capacity (1–12).' });
       return;
     }
@@ -688,16 +922,33 @@ export function registerRoutes(app: Express): void {
 
   app.put('/api/manager/room-types/:id', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const roomTypeId = Number(req.params.id);
-    const name = String(req.body?.name || '').trim();
-    const description = String(req.body?.description || '').trim() || name;
+    const roomTypeId = parsePositiveInt(req.params.id);
+    if (!roomTypeId) {
+      res.status(400).json({ error: 'Invalid room category ID.' });
+      return;
+    }
+    const name = asTrimmedString(req.body?.name);
+    const description = asTrimmedString(req.body?.description) || name;
     const base_price = Number(req.body?.base_price);
     const capacity = Number(req.body?.capacity);
-    const bed_type = String(req.body?.bed_type || 'Queen Bed').trim();
-    const amenities = String(req.body?.amenities || '').trim();
-    const image_url = String(req.body?.image_url || '').trim() || '/src/assets/images/room_deluxe_ocean_1796315113610.jpg';
+    const bed_type = asTrimmedString(req.body?.bed_type) || 'Queen Bed';
+    const amenities = asTrimmedString(req.body?.amenities);
+    const image_url = asTrimmedString(req.body?.image_url) || '/src/assets/images/room_deluxe_ocean_1796315113610.jpg';
 
-    if (!name || Number.isNaN(base_price) || base_price <= 0 || !Number.isInteger(capacity) || capacity < 1 || capacity > 12) {
+    if (
+      !name ||
+      name.length > 100 ||
+      description.length > 1000 ||
+      bed_type.length > 60 ||
+      amenities.length > 400 ||
+      Number.isNaN(base_price) ||
+      !Number.isFinite(base_price) ||
+      base_price <= 0 ||
+      base_price > 1000000 ||
+      !Number.isInteger(capacity) ||
+      capacity < 1 ||
+      capacity > 12
+    ) {
       res.status(400).json({ error: 'Invalid room category details.' });
       return;
     }
@@ -725,10 +976,15 @@ export function registerRoutes(app: Express): void {
   });
 
   app.delete('/api/manager/room-types/:id', requireRole('manager'), (req: AuthenticatedRequest, res) => {
+    const roomTypeId = parsePositiveInt(req.params.id);
+    if (!roomTypeId) {
+      res.status(400).json({ error: 'Invalid room category ID.' });
+      return;
+    }
     try {
       const info = getDb()
         .prepare('DELETE FROM room_types WHERE id = ? AND hotel_id = ?')
-        .run(Number(req.params.id), req.currentUser!.hotel_id!);
+        .run(roomTypeId, req.currentUser!.hotel_id!);
       if (info.changes === 0) {
         res.status(404).json({ error: 'Room category not found.' });
         return;
@@ -763,10 +1019,10 @@ export function registerRoutes(app: Express): void {
   app.post('/api/manager/rooms', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
     const room_type_id = Number(req.body?.room_type_id);
-    const room_number = String(req.body?.room_number || '').trim();
+    const room_number = asTrimmedString(req.body?.room_number);
     const floor = Number(req.body?.floor);
 
-    if (!Number.isInteger(room_type_id) || !room_number || !Number.isInteger(floor) || floor < 0 || floor > 100) {
+    if (!Number.isInteger(room_type_id) || room_type_id < 1 || !room_number || room_number.length > 20 || !Number.isInteger(floor) || floor < 0 || floor > 100) {
       res.status(400).json({ error: 'Provide a room type, room number, and valid floor.' });
       return;
     }
@@ -792,7 +1048,11 @@ export function registerRoutes(app: Express): void {
 
   app.patch('/api/manager/rooms/:id/status', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const roomId = Number(req.params.id);
+    const roomId = parsePositiveInt(req.params.id);
+    if (!roomId) {
+      res.status(400).json({ error: 'Invalid room ID.' });
+      return;
+    }
     const status = String(req.body?.status || '');
     if (!['available', 'dirty', 'maintenance'].includes(status)) {
       res.status(400).json({ error: 'Managers can manually set status to Available, Dirty, or Maintenance.' });
@@ -819,10 +1079,15 @@ export function registerRoutes(app: Express): void {
   });
 
   app.delete('/api/manager/rooms/:id', requireRole('manager'), (req: AuthenticatedRequest, res) => {
+    const roomId = parsePositiveInt(req.params.id);
+    if (!roomId) {
+      res.status(400).json({ error: 'Invalid room ID.' });
+      return;
+    }
     try {
       const info = getDb()
         .prepare('DELETE FROM rooms WHERE id = ? AND hotel_id = ?')
-        .run(Number(req.params.id), req.currentUser!.hotel_id!);
+        .run(roomId, req.currentUser!.hotel_id!);
       if (info.changes === 0) {
         res.status(404).json({ error: 'Room not found.' });
         return;
@@ -855,10 +1120,30 @@ export function registerRoutes(app: Express): void {
     res.json({ bookings: getDb().prepare(sql).all(...params) });
   });
 
+  app.put('/api/manager/hotel', requireRole('manager'), (req: AuthenticatedRequest, res) => {
+    const hotelId = req.currentUser!.hotel_id!;
+    const phone = asTrimmedString(req.body?.phone);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const description = asTrimmedString(req.body?.description);
+    if (!PHONE_RE.test(phone) || email.length > 160 || !EMAIL_RE.test(email) || description.length < 10 || description.length > 1500) {
+      res.status(400).json({ error: 'Provide valid hotel contact phone, email, and a description (10–1500 chars).' });
+      return;
+    }
+    getDb()
+      .prepare(`UPDATE hotels SET phone = ?, email = ?, description = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(phone, email, description, hotelId);
+    res.json({ message: 'Property profile updated.' });
+  });
+
   app.post('/api/manager/bookings/:id/confirm', requireRole('manager'), (req: AuthenticatedRequest, res) => {
+    const bookingId = parsePositiveInt(req.params.id);
+    if (!bookingId) {
+      res.status(400).json({ error: 'Invalid booking ID.' });
+      return;
+    }
     const info = getDb()
       .prepare(`UPDATE bookings SET status = 'confirmed', updated_at = datetime('now') WHERE id = ? AND hotel_id = ? AND status = 'pending'`)
-      .run(Number(req.params.id), req.currentUser!.hotel_id!);
+      .run(bookingId, req.currentUser!.hotel_id!);
     if (info.changes === 0) {
       res.status(400).json({ error: 'Only pending bookings at your hotel can be confirmed.' });
       return;
@@ -867,12 +1152,17 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/manager/bookings/:id/cancel', requireRole('manager'), (req: AuthenticatedRequest, res) => {
+    const bookingId = parsePositiveInt(req.params.id);
+    if (!bookingId) {
+      res.status(400).json({ error: 'Invalid booking ID.' });
+      return;
+    }
     const info = getDb()
       .prepare(
         `UPDATE bookings SET status = 'cancelled', updated_at = datetime('now')
           WHERE id = ? AND hotel_id = ? AND status IN ('pending', 'confirmed')`
       )
-      .run(Number(req.params.id), req.currentUser!.hotel_id!);
+      .run(bookingId, req.currentUser!.hotel_id!);
     if (info.changes === 0) {
       res.status(400).json({ error: 'Only pending or confirmed bookings can be cancelled.' });
       return;
@@ -882,7 +1172,11 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/manager/bookings/:id/check-in', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const bookingId = Number(req.params.id);
+    const bookingId = parsePositiveInt(req.params.id);
+    if (!bookingId) {
+      res.status(400).json({ error: 'Invalid booking ID.' });
+      return;
+    }
 
     const outcome = withTransaction((db) => {
       const row = db
@@ -918,16 +1212,21 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/manager/bookings/:id/check-out', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const bookingId = Number(req.params.id);
+    const managerId = req.currentUser!.id;
+    const bookingId = parsePositiveInt(req.params.id);
+    if (!bookingId) {
+      res.status(400).json({ error: 'Invalid booking ID.' });
+      return;
+    }
 
     const outcome = withTransaction((db) => {
       const row = db
         .prepare(
-          `SELECT b.id, b.status, b.room_id, r.room_number
+          `SELECT b.id, b.booking_code, b.status, b.room_id, r.room_number
              FROM bookings b JOIN rooms r ON r.id = b.room_id
             WHERE b.id = ? AND b.hotel_id = ?`
         )
-        .get(bookingId, hotelId) as { id: number; status: string; room_id: number; room_number: string } | undefined;
+        .get(bookingId, hotelId) as { id: number; booking_code: string; status: string; room_id: number; room_number: string } | undefined;
 
       if (!row) return { status: 404, error: 'Booking not found.' };
       if (!canCheckOut(row.status as never)) {
@@ -936,14 +1235,60 @@ export function registerRoutes(app: Express): void {
 
       db.prepare(`UPDATE bookings SET status = 'checked_out', updated_at = datetime('now') WHERE id = ?`).run(bookingId);
       db.prepare(`UPDATE rooms SET status = 'dirty', updated_at = datetime('now') WHERE id = ?`).run(row.room_id);
-      return { status: 200, message: `Guest checked out. Room ${row.room_number} marked dirty for housekeeping.` };
+
+      // Auto-dispatch turnover cleaning task to least-loaded active housekeeping staff if none is open
+      const existingTask = db
+        .prepare(`SELECT id FROM housekeeping_tasks WHERE room_id = ? AND status IN ('pending', 'in_progress')`)
+        .get(row.room_id);
+
+      let assignedStaff: string | null = null;
+      if (!existingTask) {
+        const staff = db
+          .prepare(
+            `SELECT u.id, u.full_name,
+                    (SELECT COUNT(*) FROM housekeeping_tasks ht WHERE ht.assigned_to = u.id AND ht.status <> 'completed') AS open_count
+               FROM users u
+              WHERE u.hotel_id = ? AND u.role = 'housekeeping' AND u.is_active = 1
+              ORDER BY open_count ASC, u.id ASC
+              LIMIT 1`
+          )
+          .get(hotelId) as { id: number; full_name: string } | undefined;
+
+        if (staff) {
+          db.prepare(
+            `INSERT INTO housekeeping_tasks (hotel_id, room_id, booking_id, assigned_to, assigned_by, task_type, priority, status, notes)
+             VALUES (?, ?, ?, ?, ?, 'checkout_clean', 'high', 'pending', ?)`
+          ).run(
+            hotelId,
+            row.room_id,
+            bookingId,
+            staff.id,
+            managerId,
+            `Automatic checkout turnover for booking ${row.booking_code}.`
+          );
+          assignedStaff = staff.full_name;
+        }
+      }
+
+      return {
+        status: 200,
+        task_dispatched: Boolean(assignedStaff),
+        assigned_staff: assignedStaff,
+        message: assignedStaff
+          ? `Guest checked out. Room ${row.room_number} marked dirty and assigned to ${assignedStaff}.`
+          : `Guest checked out. Room ${row.room_number} marked dirty for housekeeping.`,
+      };
     });
 
     if (outcome.error) {
       res.status(outcome.status).json({ error: outcome.error });
       return;
     }
-    res.json({ message: outcome.message });
+    res.json({
+      message: outcome.message,
+      task_dispatched: outcome.task_dispatched,
+      assigned_staff: outcome.assigned_staff,
+    });
   });
 
   app.get('/api/manager/guests', requireRole('manager'), (req: AuthenticatedRequest, res) => {
@@ -1006,12 +1351,20 @@ export function registerRoutes(app: Express): void {
 
   app.post('/api/manager/housekeeping/staff', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const full_name = String(req.body?.full_name || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const phone = String(req.body?.phone || '').trim();
-    const password = String(req.body?.password || '');
+    const full_name = asTrimmedString(req.body?.full_name);
+    const email = asTrimmedString(req.body?.email).toLowerCase();
+    const phone = asTrimmedString(req.body?.phone);
+    const password = asRawString(req.body?.password);
 
-    if (full_name.length < 2 || !EMAIL_RE.test(email) || !PHONE_RE.test(phone) || password.length < 8) {
+    if (
+      full_name.length < 2 ||
+      full_name.length > 100 ||
+      email.length > 160 ||
+      !EMAIL_RE.test(email) ||
+      !PHONE_RE.test(phone) ||
+      password.length < 8 ||
+      password.length > 128
+    ) {
       res.status(400).json({ error: 'Provide valid staff details and an 8+ character password.' });
       return;
     }
@@ -1019,8 +1372,8 @@ export function registerRoutes(app: Express): void {
     try {
       getDb()
         .prepare(
-          `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active)
-           VALUES (?, ?, ?, ?, 'housekeeping', ?, 1)`
+          `INSERT INTO users (full_name, email, phone, password_hash, role, hotel_id, is_active, token_version)
+           VALUES (?, ?, ?, ?, 'housekeeping', ?, 1, 1)`
         )
         .run(full_name, email, phone, hashPassword(password), hotelId);
       res.status(201).json({ message: 'Housekeeping staff member added.' });
@@ -1031,7 +1384,11 @@ export function registerRoutes(app: Express): void {
 
   app.patch('/api/manager/housekeeping/staff/:id/toggle', requireRole('manager'), (req: AuthenticatedRequest, res) => {
     const hotelId = req.currentUser!.hotel_id!;
-    const staffId = Number(req.params.id);
+    const staffId = parsePositiveInt(req.params.id);
+    if (!staffId) {
+      res.status(400).json({ error: 'Invalid staff ID.' });
+      return;
+    }
     const db = getDb();
     const staff = db
       .prepare(`SELECT is_active FROM users WHERE id = ? AND hotel_id = ? AND role = 'housekeeping'`)
@@ -1040,7 +1397,13 @@ export function registerRoutes(app: Express): void {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
     }
-    db.prepare(`UPDATE users SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(staff.is_active ? 0 : 1, staffId);
+    db.prepare(
+      `UPDATE users
+          SET is_active = ?,
+              token_version = COALESCE(token_version, 1) + 1,
+              updated_at = datetime('now')
+        WHERE id = ?`
+    ).run(staff.is_active ? 0 : 1, staffId);
     res.json({ message: 'Staff account status updated.' });
   });
 
@@ -1049,10 +1412,19 @@ export function registerRoutes(app: Express): void {
     const managerId = req.currentUser!.id;
     const room_id = Number(req.body?.room_id);
     const staff_id = Number(req.body?.staff_id);
-    const task_type = String(req.body?.task_type || 'checkout_clean');
-    const priority = String(req.body?.priority || 'medium');
-    const notes = String(req.body?.notes || '').trim() || null;
+    const task_type = asTrimmedString(req.body?.task_type) || 'checkout_clean';
+    const priority = asTrimmedString(req.body?.priority) || 'medium';
+    const notesRaw = asTrimmedString(req.body?.notes);
+    if (notesRaw.length > 500) {
+      res.status(400).json({ error: 'Task notes must be 500 characters or fewer.' });
+      return;
+    }
+    const notes = notesRaw || null;
 
+    if (!Number.isInteger(room_id) || room_id < 1 || !Number.isInteger(staff_id) || staff_id < 1) {
+      res.status(400).json({ error: 'Select a valid room and active housekeeping staff member.' });
+      return;
+    }
     if (!['checkout_clean', 'daily_service', 'deep_clean', 'maintenance_check'].includes(task_type)) {
       res.status(400).json({ error: 'Invalid task type.' });
       return;
@@ -1122,17 +1494,29 @@ export function registerRoutes(app: Express): void {
     const guestId = req.currentUser!.id;
     const hotel_id = Number(req.body?.hotel_id);
     const room_type_id = Number(req.body?.room_type_id);
-    const check_in_date = String(req.body?.check_in_date || '').trim();
-    const check_out_date = String(req.body?.check_out_date || '').trim();
+    const check_in_date = asTrimmedString(req.body?.check_in_date);
+    const check_out_date = asTrimmedString(req.body?.check_out_date);
     const num_guests = Number(req.body?.num_guests);
-    const special_requests = String(req.body?.special_requests || '').trim() || null;
+    const specialReqRaw = asTrimmedString(req.body?.special_requests);
+    if (specialReqRaw.length > 500) {
+      res.status(400).json({ error: 'Special requests must be 500 characters or fewer.' });
+      return;
+    }
+    const special_requests = specialReqRaw || null;
 
     const dateErr = validateBookingDateRange(check_in_date, check_out_date, todayIso());
     if (dateErr) {
       res.status(400).json({ error: dateErr });
       return;
     }
-    if (!Number.isInteger(hotel_id) || !Number.isInteger(room_type_id) || !Number.isInteger(num_guests) || num_guests < 1) {
+    if (
+      !Number.isInteger(hotel_id) ||
+      hotel_id < 1 ||
+      !Number.isInteger(room_type_id) ||
+      room_type_id < 1 ||
+      !Number.isInteger(num_guests) ||
+      num_guests < 1
+    ) {
       res.status(400).json({ error: 'Invalid booking selection.' });
       return;
     }
@@ -1162,9 +1546,10 @@ export function registerRoutes(app: Express): void {
             WHERE r.hotel_id = ?
               AND r.room_type_id = ?
               AND r.status <> 'maintenance'
-              AND r.id NOT IN (
-                SELECT b.room_id FROM bookings b
-                 WHERE b.status IN ('pending', 'confirmed', 'checked_in')
+              AND NOT EXISTS (
+                SELECT 1 FROM bookings b
+                 WHERE b.room_id = r.id
+                   AND b.status IN ('pending', 'confirmed', 'checked_in')
                    AND b.check_in_date < ?
                    AND b.check_out_date > ?
               )
@@ -1178,7 +1563,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const totalAmount = calculateBookingTotal(rt.base_price, nights);
-      const bookingCode = `SE-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const bookingCode = `SE-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
       db.prepare(
         `INSERT INTO bookings (booking_code, guest_id, hotel_id, room_type_id, room_id, check_in_date, check_out_date, num_guests, total_amount, special_requests, status)
@@ -1196,12 +1581,17 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/guest/bookings/:id/cancel', requireRole('guest'), (req: AuthenticatedRequest, res) => {
+    const bookingId = parsePositiveInt(req.params.id);
+    if (!bookingId) {
+      res.status(400).json({ error: 'Invalid booking ID.' });
+      return;
+    }
     const info = getDb()
       .prepare(
         `UPDATE bookings SET status = 'cancelled', updated_at = datetime('now')
           WHERE id = ? AND guest_id = ? AND status IN ('pending', 'confirmed')`
       )
-      .run(Number(req.params.id), req.currentUser!.id);
+      .run(bookingId, req.currentUser!.id);
     if (info.changes === 0) {
       res.status(400).json({ error: 'Only your pending or confirmed bookings can be cancelled.' });
       return;
@@ -1210,9 +1600,9 @@ export function registerRoutes(app: Express): void {
   });
 
   app.patch('/api/guest/profile', requireRole('guest'), (req: AuthenticatedRequest, res) => {
-    const full_name = String(req.body?.full_name || '').trim();
-    const phone = String(req.body?.phone || '').trim();
-    if (full_name.length < 2 || !PHONE_RE.test(phone)) {
+    const full_name = asTrimmedString(req.body?.full_name);
+    const phone = asTrimmedString(req.body?.phone);
+    if (full_name.length < 2 || full_name.length > 100 || !PHONE_RE.test(phone)) {
       res.status(400).json({ error: 'Enter a valid full name and phone number.' });
       return;
     }
@@ -1223,15 +1613,15 @@ export function registerRoutes(app: Express): void {
   });
 
   app.patch('/api/guest/password', requireRole('guest'), (req: AuthenticatedRequest, res) => {
-    const current_password = String(req.body?.current_password || '');
-    const new_password = String(req.body?.new_password || '');
-    if (new_password.length < 8) {
-      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+    const current_password = asRawString(req.body?.current_password);
+    const new_password = asRawString(req.body?.new_password);
+    if (new_password.length < 8 || new_password.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters long.' });
       return;
     }
     const db = getDb();
     const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.currentUser!.id) as { password_hash: string };
-    if (!verifyPassword(current_password, row.password_hash)) {
+    if (!current_password || current_password.length > 128 || !verifyPassword(current_password, row.password_hash)) {
       res.status(400).json({ error: 'Current password is incorrect.' });
       return;
     }
@@ -1239,7 +1629,9 @@ export function registerRoutes(app: Express): void {
       hashPassword(new_password),
       req.currentUser!.id
     );
-    res.json({ message: 'Password changed successfully.' });
+    const nextVersion = bumpUserTokenVersion(req.currentUser!.id);
+    const token = signSessionToken(req.currentUser!.id, req.currentUser!.role, nextVersion);
+    res.json({ message: 'Password changed successfully.', token });
   });
 
   // ===========================================================================
@@ -1292,7 +1684,11 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/housekeeping/tasks/:id/start', requireRole('housekeeping'), (req: AuthenticatedRequest, res) => {
-    const taskId = Number(req.params.id);
+    const taskId = parsePositiveInt(req.params.id);
+    if (!taskId) {
+      res.status(400).json({ error: 'Invalid task ID.' });
+      return;
+    }
     const staffId = req.currentUser!.id;
     const hotelId = req.currentUser!.hotel_id!;
 
@@ -1308,8 +1704,9 @@ export function registerRoutes(app: Express): void {
       if (!task) return { status: 404, error: 'Assigned task not found.' };
       if (task.status !== 'pending') return { status: 400, error: 'Only pending tasks can be started.' };
 
+      const nextStatus = nextRoomStatusOnTaskTransition('in_progress')!;
       db.prepare(`UPDATE housekeeping_tasks SET status = 'in_progress', started_at = datetime('now') WHERE id = ?`).run(taskId);
-      db.prepare(`UPDATE rooms SET status = 'cleaning', updated_at = datetime('now') WHERE id = ?`).run(task.room_id);
+      db.prepare(`UPDATE rooms SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(nextStatus, task.room_id);
       return { status: 200, message: `Cleaning started for Room ${task.room_number}.` };
     });
 
@@ -1321,10 +1718,25 @@ export function registerRoutes(app: Express): void {
   });
 
   app.post('/api/housekeeping/tasks/:id/complete', requireRole('housekeeping'), (req: AuthenticatedRequest, res) => {
-    const taskId = Number(req.params.id);
+    const taskId = parsePositiveInt(req.params.id);
+    if (!taskId) {
+      res.status(400).json({ error: 'Invalid task ID.' });
+      return;
+    }
     const staffId = req.currentUser!.id;
     const hotelId = req.currentUser!.hotel_id!;
-    const remarks = String(req.body?.staff_remarks || '').trim() || null;
+    const remarksRaw = asTrimmedString(req.body?.staff_remarks);
+    if (remarksRaw.length > 500) {
+      res.status(400).json({ error: 'Remarks must be 500 characters or fewer.' });
+      return;
+    }
+    const remarks = remarksRaw || null;
+    const rawOutcome = req.body?.outcome === 'maintenance' ? 'maintenance' : 'available';
+
+    if (rawOutcome === 'maintenance' && (!remarks || remarks.length < 4)) {
+      res.status(400).json({ error: 'Provide brief remarks describing the maintenance issue.' });
+      return;
+    }
 
     const outcome = withTransaction((db) => {
       const task = db
@@ -1338,17 +1750,28 @@ export function registerRoutes(app: Express): void {
       if (!task) return { status: 404, error: 'Assigned task not found.' };
       if (task.status !== 'in_progress') return { status: 400, error: 'Start the cleaning task before completing it.' };
 
+      const nextRoomStatus = nextRoomStatusOnTaskTransition('completed', rawOutcome)!;
       db.prepare(
         `UPDATE housekeeping_tasks SET status = 'completed', completed_at = datetime('now'), staff_remarks = ? WHERE id = ?`
       ).run(remarks, taskId);
-      db.prepare(`UPDATE rooms SET status = 'available', updated_at = datetime('now') WHERE id = ?`).run(task.room_id);
-      return { status: 200, message: `Room ${task.room_number} marked clean and Available.` };
+      db.prepare(`UPDATE rooms SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(nextRoomStatus, task.room_id);
+      return {
+        status: 200,
+        room_status: nextRoomStatus,
+        message:
+          nextRoomStatus === 'maintenance'
+            ? `Room ${task.room_number} flagged for Maintenance and logged.`
+            : `Room ${task.room_number} marked clean and Available.`,
+      };
     });
 
     if (outcome.error) {
       res.status(outcome.status).json({ error: outcome.error });
       return;
     }
-    res.json({ message: outcome.message });
+    res.json({ message: outcome.message, room_status: outcome.room_status });
   });
+
+  registerComplianceRoutes(app);
+  registerAiRoutes(app);
 }

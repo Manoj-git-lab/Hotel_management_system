@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatCurrencyINR } from '../shared/rules';
 import type {
@@ -13,8 +13,12 @@ import type {
   TaskType,
   User,
 } from '../shared/types';
+import { AccountSettingsPanel } from './AccountSettingsPanel';
 import { DashboardShell, type NavItem } from './Layout';
+import { RoleCompliancePanel } from './RoleCompliancePanel';
+import { SafeImage } from './SafeImage';
 import { StatusText } from './StatusText';
+import { ConfirmDialog } from './Toast';
 
 const MANAGER_NAV: NavItem[] = [
   { id: 'overview', label: 'Operations Hub', icon: 'dashboard' },
@@ -23,6 +27,9 @@ const MANAGER_NAV: NavItem[] = [
   { id: 'bookings', label: 'Bookings & Desk', icon: 'bookings' },
   { id: 'guests', label: 'Guest Directory', icon: 'guests' },
   { id: 'housekeeping', label: 'Housekeeping', icon: 'housekeeping' },
+  { id: 'compliance', label: 'ISO Compliance', icon: 'shield' },
+  { id: 'property', label: 'Property Profile', icon: 'hotels' },
+  { id: 'account', label: 'My Account', icon: 'profile' },
 ];
 
 interface GuestSummary {
@@ -49,12 +56,16 @@ export function ManagerWorkspace({
   token,
   onViewPublic,
   onSignOut,
+  onUserRefresh,
+  onTokenRefresh,
   notify,
 }: {
   user: User;
   token: string;
   onViewPublic: () => void;
   onSignOut: () => void;
+  onUserRefresh: () => void;
+  onTokenRefresh?: (newToken: string) => void;
   notify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState('overview');
@@ -74,20 +85,30 @@ export function ManagerWorkspace({
   const [hkRooms, setHkRooms] = useState<Room[]>([]);
   const [hkTasks, setHkTasks] = useState<HousekeepingTask[]>([]);
 
-  // Room Type Form
+  // Room Type Form (Create & Edit)
   const [showRtForm, setShowRtForm] = useState(false);
+  const [editingRtId, setEditingRtId] = useState<number | null>(null);
   const [rtName, setRtName] = useState('');
   const [rtPrice, setRtPrice] = useState('4999');
   const [rtCap, setRtCap] = useState('2');
   const [rtBed, setRtBed] = useState('King Bed');
   const [rtAmenities, setRtAmenities] = useState('Free Wi-Fi, AC, Smart TV, Breakfast Included');
   const [rtDesc, setRtDesc] = useState('');
+  const [rtImageUrl, setRtImageUrl] = useState('');
+  const [deleteRtTarget, setDeleteRtTarget] = useState<RoomType | null>(null);
 
   // Room Form
   const [showRoomForm, setShowRoomForm] = useState(false);
   const [newRoomTypeId, setNewRoomTypeId] = useState('');
   const [newRoomNumber, setNewRoomNumber] = useState('');
   const [newRoomFloor, setNewRoomFloor] = useState('1');
+  const [deleteRoomTarget, setDeleteRoomTarget] = useState<Room | null>(null);
+
+  // Property Profile Form
+  const [propPhone, setPropPhone] = useState('');
+  const [propEmail, setPropEmail] = useState('');
+  const [propDesc, setPropDesc] = useState('');
+  const [savingProp, setSavingProp] = useState(false);
 
   // Task Assignment Form
   const [taskRoomId, setTaskRoomId] = useState('');
@@ -103,80 +124,208 @@ export function ManagerWorkspace({
   const [sPhone, setSPhone] = useState('');
   const [sPass, setSPass] = useState('');
 
-  async function loadAll() {
+  const loadOverview = useCallback(async () => {
     try {
-      const [dash, rtRes, rRes, bRes, gRes, hkRes] = await Promise.all([
-        apiRequest<{
-          hotel: Hotel;
-          roomStats: Record<string, number>;
-          bookingStats: Record<string, number>;
-          recentBookings: Booking[];
-          openTasks: HousekeepingTask[];
-        }>('/api/manager/dashboard', { token }),
-        apiRequest<{ roomTypes: RoomType[] }>('/api/manager/room-types', { token }),
-        apiRequest<{ rooms: Room[] }>(`/api/manager/rooms?status=${encodeURIComponent(roomFilter)}`, { token }),
-        apiRequest<{ bookings: Booking[] }>(`/api/manager/bookings?status=${encodeURIComponent(bookingFilter)}`, { token }),
-        apiRequest<{ guests: GuestSummary[] }>('/api/manager/guests', { token }),
-        apiRequest<{ staff: StaffSummary[]; rooms: Room[]; tasks: HousekeepingTask[] }>('/api/manager/housekeeping', { token }),
-      ]);
+      const dash = await apiRequest<{
+        hotel: Hotel;
+        roomStats: Record<string, number>;
+        bookingStats: Record<string, number>;
+        recentBookings: Booking[];
+        openTasks: HousekeepingTask[];
+      }>('/api/manager/dashboard', { token });
       setHotel(dash.hotel);
+      if (dash.hotel) {
+        setPropPhone(dash.hotel.phone || '');
+        setPropEmail(dash.hotel.email || '');
+        setPropDesc(dash.hotel.description || '');
+      }
       setRoomStats(dash.roomStats || {});
       setBookingStats(dash.bookingStats || {});
-      setRecentBookings(dash.recentBookings);
-      setOpenTasks(dash.openTasks);
+      setRecentBookings(dash.recentBookings || []);
+      setOpenTasks(dash.openTasks || []);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load hotel overview.');
+    }
+  }, [token, notify]);
+
+  const loadRoomTypes = useCallback(async () => {
+    try {
+      const rtRes = await apiRequest<{ roomTypes: RoomType[] }>('/api/manager/room-types', { token });
       setRoomTypes(rtRes.roomTypes);
+      if (rtRes.roomTypes.length === 0) {
+        setNewRoomTypeId('');
+      } else {
+        setNewRoomTypeId((prev) =>
+          rtRes.roomTypes.some((rt) => String(rt.id) === prev) ? prev : String(rtRes.roomTypes[0].id)
+        );
+      }
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load room categories.');
+    }
+  }, [token, notify]);
+
+  const loadRooms = useCallback(async () => {
+    try {
+      const rRes = await apiRequest<{ rooms: Room[] }>(`/api/manager/rooms?status=${encodeURIComponent(roomFilter)}`, { token });
       setRooms(rRes.rooms);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load rooms.');
+    }
+  }, [token, roomFilter, notify]);
+
+  const loadBookings = useCallback(async () => {
+    try {
+      const bRes = await apiRequest<{ bookings: Booking[] }>(
+        `/api/manager/bookings?status=${encodeURIComponent(bookingFilter)}`,
+        { token }
+      );
       setBookings(bRes.bookings);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load hotel bookings.');
+    }
+  }, [token, bookingFilter, notify]);
+
+  const loadGuests = useCallback(async () => {
+    try {
+      const gRes = await apiRequest<{ guests: GuestSummary[] }>('/api/manager/guests', { token });
       setGuests(gRes.guests);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Unable to load guest directory.');
+    }
+  }, [token, notify]);
+
+  const loadHousekeeping = useCallback(async () => {
+    try {
+      const hkRes = await apiRequest<{ staff: StaffSummary[]; rooms: Room[]; tasks: HousekeepingTask[] }>(
+        '/api/manager/housekeeping',
+        { token }
+      );
       setHkStaff(hkRes.staff);
       setHkRooms(hkRes.rooms);
       setHkTasks(hkRes.tasks);
 
-      if (!newRoomTypeId && rtRes.roomTypes.length > 0) setNewRoomTypeId(String(rtRes.roomTypes[0].id));
-      if (!taskRoomId && hkRes.rooms.length > 0) setTaskRoomId(String(hkRes.rooms[0].id));
-      const firstActiveStaff = hkRes.staff.find((s) => s.is_active);
-      if (!taskStaffId && firstActiveStaff) setTaskStaffId(String(firstActiveStaff.id));
+      if (hkRes.rooms.length === 0) {
+        setTaskRoomId('');
+      } else {
+        setTaskRoomId((prev) =>
+          hkRes.rooms.some((r) => String(r.id) === prev) ? prev : String(hkRes.rooms[0].id)
+        );
+      }
+
+      const activeStaff = hkRes.staff.filter((s) => s.is_active);
+      if (activeStaff.length === 0) {
+        setTaskStaffId('');
+      } else {
+        setTaskStaffId((prev) =>
+          activeStaff.some((s) => String(s.id) === prev) ? prev : String(activeStaff[0].id)
+        );
+      }
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Unable to load hotel operations.');
+      notify('error', err instanceof Error ? err.message : 'Unable to load housekeeping queue.');
     }
+  }, [token, notify]);
+
+  function loadAll() {
+    loadOverview();
+    loadRoomTypes();
+    loadRooms();
+    loadBookings();
+    loadGuests();
+    loadHousekeeping();
   }
 
   useEffect(() => {
-    loadAll();
-  }, [token, roomFilter, bookingFilter]);
+    loadOverview();
+    loadRoomTypes();
+    loadGuests();
+    loadHousekeeping();
+  }, [token, loadOverview, loadRoomTypes, loadGuests, loadHousekeeping]);
 
-  async function handleCreateRoomType(e: FormEvent) {
+  useEffect(() => {
+    loadRooms();
+  }, [loadRooms]);
+
+  useEffect(() => {
+    loadBookings();
+  }, [loadBookings]);
+
+  function openCreateRtForm() {
+    setEditingRtId(null);
+    setRtName('');
+    setRtPrice('4999');
+    setRtCap('2');
+    setRtBed('King Bed');
+    setRtAmenities('Free Wi-Fi, AC, Smart TV, Breakfast Included');
+    setRtDesc('');
+    setRtImageUrl('');
+    setShowRtForm(true);
+  }
+
+  function openEditRtForm(rt: RoomType) {
+    setEditingRtId(rt.id);
+    setRtName(rt.name);
+    setRtPrice(String(rt.base_price));
+    setRtCap(String(rt.capacity));
+    setRtBed(rt.bed_type);
+    setRtAmenities(rt.amenities);
+    setRtDesc(rt.description);
+    setRtImageUrl(rt.image_url || '');
+    setShowRtForm(true);
+  }
+
+  async function handleSaveRoomType(e: FormEvent) {
     e.preventDefault();
     try {
-      await apiRequest('/api/manager/room-types', {
-        method: 'POST',
-        token,
-        body: {
-          name: rtName,
-          base_price: Number(rtPrice),
-          capacity: Number(rtCap),
-          bed_type: rtBed,
-          amenities: rtAmenities,
-          description: rtDesc || rtName,
-        },
-      });
-      notify('success', 'Room category added.');
+      const payload = {
+        name: rtName,
+        base_price: Number(rtPrice),
+        capacity: Number(rtCap),
+        bed_type: rtBed,
+        amenities: rtAmenities,
+        description: rtDesc || rtName,
+        image_url: rtImageUrl,
+      };
+      if (editingRtId) {
+        const res = await apiRequest<{ message: string }>(`/api/manager/room-types/${editingRtId}`, {
+          method: 'PUT',
+          token,
+          body: payload,
+        });
+        notify('success', res.message);
+      } else {
+        await apiRequest('/api/manager/room-types', {
+          method: 'POST',
+          token,
+          body: payload,
+        });
+        notify('success', 'Room category added.');
+      }
+      setEditingRtId(null);
       setRtName('');
       setRtDesc('');
+      setRtImageUrl('');
       setShowRtForm(false);
-      loadAll();
+      loadRoomTypes();
+      loadRooms();
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to create room category.');
+      notify('error', err instanceof Error ? err.message : 'Failed to save room category.');
     }
   }
 
-  async function handleDeleteRoomType(id: number) {
+  async function handleDeleteRoomType() {
+    if (!deleteRtTarget) return;
     try {
-      const res = await apiRequest<{ message: string }>(`/api/manager/room-types/${id}`, { method: 'DELETE', token });
+      const res = await apiRequest<{ message: string }>(`/api/manager/room-types/${deleteRtTarget.id}`, {
+        method: 'DELETE',
+        token,
+      });
       notify('success', res.message);
-      loadAll();
+      setDeleteRtTarget(null);
+      loadRoomTypes();
+      loadRooms();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Delete failed.');
+      setDeleteRtTarget(null);
     }
   }
 
@@ -198,6 +347,22 @@ export function ManagerWorkspace({
       loadAll();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Unable to add room.');
+    }
+  }
+
+  async function handleDeleteRoom() {
+    if (!deleteRoomTarget) return;
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/manager/rooms/${deleteRoomTarget.id}`, {
+        method: 'DELETE',
+        token,
+      });
+      notify('success', res.message);
+      setDeleteRoomTarget(null);
+      loadAll();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Cannot delete room.');
+      setDeleteRoomTarget(null);
     }
   }
 
@@ -244,7 +409,8 @@ export function ManagerWorkspace({
       });
       notify('success', res.message);
       setTaskNotes('');
-      loadAll();
+      loadOverview();
+      loadHousekeeping();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Task assignment failed.');
     }
@@ -264,7 +430,7 @@ export function ManagerWorkspace({
       setSPhone('');
       setSPass('');
       setShowStaffForm(false);
-      loadAll();
+      loadHousekeeping();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to create staff account.');
     }
@@ -277,9 +443,31 @@ export function ManagerWorkspace({
         token,
       });
       notify('success', res.message);
-      loadAll();
+      loadHousekeeping();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Unable to update staff status.');
+    }
+  }
+
+  async function handleSaveProperty(e: FormEvent) {
+    e.preventDefault();
+    setSavingProp(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/manager/hotel', {
+        method: 'PUT',
+        token,
+        body: {
+          phone: propPhone,
+          email: propEmail,
+          description: propDesc,
+        },
+      });
+      notify('success', res.message);
+      loadOverview();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to update property profile.');
+    } finally {
+      setSavingProp(false);
     }
   }
 
@@ -302,7 +490,13 @@ export function ManagerWorkspace({
           ? 'Bookings & Desk'
           : tab === 'guests'
           ? 'Guest Directory'
-          : 'Housekeeping Coordination'
+          : tab === 'housekeeping'
+          ? 'Housekeeping Coordination'
+          : tab === 'compliance'
+          ? 'ISO Guidelines & Checklists'
+          : tab === 'property'
+          ? 'Property Profile'
+          : 'Account Profile & Password'
       }`}
     >
       {tab === 'overview' && (
@@ -430,16 +624,24 @@ export function ManagerWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {recentBookings.map((b) => (
-                    <tr key={b.id}>
-                      <td className="py-2.5 pr-4 font-mono-num text-xs font-semibold text-blue-700 whitespace-nowrap">{b.booking_code}</td>
-                      <td className="py-2.5 px-3 font-medium whitespace-nowrap">{b.guest_name}</td>
-                      <td className="py-2.5 px-3 text-xs text-slate-600">{b.room_type_name} · Rm {b.room_number}</td>
-                      <td className="py-2.5 px-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{b.check_in_date} &rarr; {b.check_out_date}</td>
-                      <td className="py-2.5 px-4 text-right font-mono-num whitespace-nowrap">{formatCurrencyINR(b.total_amount)}</td>
-                      <td className="py-2.5 pl-6 text-right whitespace-nowrap"><StatusText value={b.status} /></td>
+                  {recentBookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-500">
+                        No bookings for this property yet.
+                      </td>
                     </tr>
-                  ))}
+                  ) : (
+                    recentBookings.map((b) => (
+                      <tr key={b.id}>
+                        <td className="py-2.5 pr-4 font-mono-num text-xs font-semibold text-blue-700 whitespace-nowrap">{b.booking_code}</td>
+                        <td className="py-2.5 px-3 font-medium whitespace-nowrap">{b.guest_name}</td>
+                        <td className="py-2.5 px-3 text-xs text-slate-600">{b.room_type_name} · Rm {b.room_number}</td>
+                        <td className="py-2.5 px-3 font-mono-num text-xs text-slate-600 whitespace-nowrap">{b.check_in_date} &rarr; {b.check_out_date}</td>
+                        <td className="py-2.5 px-4 text-right font-mono-num whitespace-nowrap">{formatCurrencyINR(b.total_amount)}</td>
+                        <td className="py-2.5 pl-6 text-right whitespace-nowrap"><StatusText value={b.status} /></td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -451,70 +653,116 @@ export function ManagerWorkspace({
         <div className="space-y-5">
           <div className="flex justify-between items-center">
             <p className="text-sm text-slate-600">Configure room categories, nightly rates, and capacity.</p>
-            <button type="button" onClick={() => setShowRtForm(!showRtForm)} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => (showRtForm && !editingRtId ? setShowRtForm(false) : openCreateRtForm())}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+            >
               <Plus className="w-4 h-4" /> Add Room Type
             </button>
           </div>
 
           {showRtForm && (
-            <form onSubmit={handleCreateRoomType} className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 sm:grid-cols-4 gap-4">
-              <div className="sm:col-span-2">
-                <label htmlFor="rt-name" className="block text-xs font-semibold text-slate-700 mb-1">Category Name</label>
-                <input id="rt-name" type="text" required value={rtName} onChange={(e) => setRtName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+            <form onSubmit={handleSaveRoomType} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900">
+                  {editingRtId ? 'Edit Room Category' : 'New Room Category'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRtForm(false);
+                    setEditingRtId(null);
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
-              <div>
-                <label htmlFor="rt-price" className="block text-xs font-semibold text-slate-700 mb-1">Nightly Rate (₹)</label>
-                <input id="rt-price" type="number" min="1" required value={rtPrice} onChange={(e) => setRtPrice(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num" />
-              </div>
-              <div>
-                <label htmlFor="rt-cap" className="block text-xs font-semibold text-slate-700 mb-1">Max Guests</label>
-                <input id="rt-cap" type="number" min="1" max="12" required value={rtCap} onChange={(e) => setRtCap(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num" />
-              </div>
-              <div>
-                <label htmlFor="rt-bed" className="block text-xs font-semibold text-slate-700 mb-1">Bed Type</label>
-                <input id="rt-bed" type="text" required value={rtBed} onChange={(e) => setRtBed(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-              </div>
-              <div className="sm:col-span-3">
-                <label htmlFor="rt-amen" className="block text-xs font-semibold text-slate-700 mb-1">Amenities</label>
-                <input id="rt-amen" type="text" value={rtAmenities} onChange={(e) => setRtAmenities(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-              </div>
-              <div className="sm:col-span-4 flex items-center justify-between gap-4">
-                <input type="text" aria-label="Category description" placeholder="Brief room description..." value={rtDesc} onChange={(e) => setRtDesc(e.target.value)} className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-                <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg cursor-pointer">Save Category</button>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                <div className="sm:col-span-2">
+                  <label htmlFor="rt-name" className="block text-xs font-semibold text-slate-700 mb-1">Category Name</label>
+                  <input id="rt-name" type="text" required value={rtName} onChange={(e) => setRtName(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label htmlFor="rt-price" className="block text-xs font-semibold text-slate-700 mb-1">Nightly Rate (₹)</label>
+                  <input id="rt-price" type="number" min="1" required value={rtPrice} onChange={(e) => setRtPrice(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label htmlFor="rt-cap" className="block text-xs font-semibold text-slate-700 mb-1">Max Guests</label>
+                  <input id="rt-cap" type="number" min="1" max="12" required value={rtCap} onChange={(e) => setRtCap(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num" />
+                </div>
+                <div>
+                  <label htmlFor="rt-bed" className="block text-xs font-semibold text-slate-700 mb-1">Bed Type</label>
+                  <input id="rt-bed" type="text" required value={rtBed} onChange={(e) => setRtBed(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="sm:col-span-3">
+                  <label htmlFor="rt-amen" className="block text-xs font-semibold text-slate-700 mb-1">Amenities</label>
+                  <input id="rt-amen" type="text" value={rtAmenities} onChange={(e) => setRtAmenities(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="sm:col-span-3">
+                  <label htmlFor="rt-desc" className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+                  <input id="rt-desc" type="text" placeholder="Brief room description..." value={rtDesc} onChange={(e) => setRtDesc(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="flex items-end">
+                  <button type="submit" className="w-full px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer">
+                    {editingRtId ? 'Save Changes' : 'Save Category'}
+                  </button>
+                </div>
               </div>
             </form>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {roomTypes.map((rt) => (
-              <div key={rt.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-                <img src={rt.image_url} alt={rt.name} referrerPolicy="no-referrer" className="w-full h-44 object-cover" />
-                <div className="p-5 flex-1 flex flex-col justify-between">
-                  <div>
-                    <div className="text-xs text-slate-500">
-                      Max {rt.capacity} Guests · {rt.bed_type} · {rt.room_count ?? 0} Rooms
+          {roomTypes.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-600">
+              No room categories configured yet. Add your first room category above.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {roomTypes.map((rt) => (
+                <div key={rt.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+                  <SafeImage
+                    src={rt.image_url || '/src/assets/images/room_deluxe_ocean_1796315113610.jpg'}
+                    alt={rt.name}
+                    className="w-full h-44 object-cover"
+                  />
+                  <div className="p-5 flex-1 flex flex-col justify-between">
+                    <div>
+                      <div className="text-xs text-slate-500">
+                        Max {rt.capacity} Guests · {rt.bed_type} · {rt.room_count ?? 0} Rooms
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900 mt-1">{rt.name}</h3>
+                      <p className="text-xs text-slate-600 mt-1">{rt.description}</p>
+                      <p className="text-xs text-teal-700 mt-2">{rt.amenities}</p>
                     </div>
-                    <h3 className="text-base font-bold text-slate-900 mt-1">{rt.name}</h3>
-                    <p className="text-xs text-slate-600 mt-1">{rt.description}</p>
-                    <p className="text-xs text-teal-700 mt-2">{rt.amenities}</p>
-                  </div>
-                  <div className="pt-3 mt-4 border-t border-slate-200 flex items-center justify-between">
-                    <span className="font-mono-num text-base font-bold text-slate-900">
-                      {formatCurrencyINR(rt.base_price)}<span className="text-xs font-normal text-slate-500">/night</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteRoomType(rt.id)}
-                      aria-label={`Delete ${rt.name}`}
-                      className="p-1.5 text-rose-600 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="pt-3 mt-4 border-t border-slate-200 flex items-center justify-between gap-2">
+                      <span className="font-mono-num text-base font-bold text-slate-900">
+                        {formatCurrencyINR(rt.base_price)}<span className="text-xs font-normal text-slate-500">/night</span>
+                      </span>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditRtForm(rt)}
+                          aria-label={`Edit ${rt.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" aria-hidden="true" /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteRtTarget(rt)}
+                          aria-label={`Delete ${rt.name}`}
+                          className="p-1.5 text-rose-600 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -535,7 +783,11 @@ export function ManagerWorkspace({
                 </button>
               ))}
             </div>
-            <button type="button" onClick={() => setShowRoomForm(!showRoomForm)} className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg cursor-pointer">
+            <button
+              type="button"
+              onClick={() => setShowRoomForm(!showRoomForm)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+            >
               <Plus className="w-4 h-4" /> Add Room
             </button>
           </div>
@@ -544,7 +796,8 @@ export function ManagerWorkspace({
             <form onSubmit={handleCreateRoom} className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
               <div>
                 <label htmlFor="rm-rt" className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
-                <select id="rm-rt" value={newRoomTypeId} onChange={(e) => setNewRoomTypeId(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg">
+                <select id="rm-rt" value={newRoomTypeId} onChange={(e) => setNewRoomTypeId(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required>
+                  {roomTypes.length === 0 && <option value="">Create a Room Type first</option>}
                   {roomTypes.map((rt) => <option key={rt.id} value={rt.id}>{rt.name}</option>)}
                 </select>
               </div>
@@ -556,7 +809,13 @@ export function ManagerWorkspace({
                 <label htmlFor="rm-fl" className="block text-xs font-semibold text-slate-700 mb-1">Floor</label>
                 <input id="rm-fl" type="number" min="0" max="100" required value={newRoomFloor} onChange={(e) => setNewRoomFloor(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono-num" />
               </div>
-              <button type="submit" className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg cursor-pointer">Save Room</button>
+              <button
+                type="submit"
+                disabled={!newRoomTypeId}
+                className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 rounded-lg cursor-pointer"
+              >
+                Save Room
+              </button>
             </form>
           )}
 
@@ -574,34 +833,52 @@ export function ManagerWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {rooms.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{r.room_number}</td>
-                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">Floor {r.floor}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{r.room_type_name}</div>
-                        <div className="text-xs text-slate-500 font-mono-num">{formatCurrencyINR(r.base_price)}/night</div>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-700">{r.current_guest || '—'}</td>
-                      <td className="px-4 py-3"><StatusText value={r.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        {['available', 'dirty', 'maintenance'].includes(r.status) ? (
-                          <select
-                            aria-label={`Change status for Room ${r.room_number}`}
-                            value={r.status}
-                            onChange={(e) => handleUpdateRoomStatus(r.id, e.target.value as RoomStatus)}
-                            className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
-                          >
-                            <option value="available">Available</option>
-                            <option value="dirty">Dirty</option>
-                            <option value="maintenance">Maintenance</option>
-                          </select>
-                        ) : (
-                          <span className="text-xs text-slate-400 italic">Synced by active workflow</span>
-                        )}
+                  {rooms.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        No rooms match the selected status filter.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    rooms.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-mono-num font-bold text-slate-900">{r.room_number}</td>
+                        <td className="px-4 py-3 font-mono-num text-xs text-slate-600">Floor {r.floor}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{r.room_type_name}</div>
+                          <div className="text-xs text-slate-500 font-mono-num">{formatCurrencyINR(r.base_price)}/night</div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-700">{r.current_guest || '—'}</td>
+                        <td className="px-4 py-3"><StatusText value={r.status} /></td>
+                        <td className="px-4 py-3 text-right">
+                          {['available', 'dirty', 'maintenance'].includes(r.status) ? (
+                            <div className="inline-flex items-center gap-2">
+                              <select
+                                aria-label={`Change status for Room ${r.room_number}`}
+                                value={r.status}
+                                onChange={(e) => handleUpdateRoomStatus(r.id, e.target.value as RoomStatus)}
+                                className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg"
+                              >
+                                <option value="available">Available</option>
+                                <option value="dirty">Dirty</option>
+                                <option value="maintenance">Maintenance</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteRoomTarget(r)}
+                                aria-label={`Delete Room ${r.room_number}`}
+                                className="p-1.5 text-rose-600 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">Synced by active workflow</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -643,66 +920,74 @@ export function ManagerWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {bookings.map((b) => (
-                    <tr key={b.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono-num text-xs font-semibold text-blue-700">{b.booking_code}</td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900">{b.guest_name}</div>
-                        <div className="text-xs text-slate-500">{b.guest_phone}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium">Room {b.room_number}</div>
-                        <div className="text-xs text-slate-500">{b.room_type_name} ({b.room_status})</div>
-                      </td>
-                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{b.check_in_date} &rarr; {b.check_out_date}</td>
-                      <td className="px-4 py-3 text-right font-mono-num font-semibold">{formatCurrencyINR(b.total_amount)}</td>
-                      <td className="px-4 py-3"><StatusText value={b.status} /></td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {b.status === 'pending' && (
-                            <button
-                              type="button"
-                              onClick={() => handleBookingAction(b.id, 'confirm')}
-                              aria-label={`Confirm booking ${b.booking_code}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer"
-                            >
-                              Confirm
-                            </button>
-                          )}
-                          {b.status === 'confirmed' && (
-                            <button
-                              type="button"
-                              onClick={() => handleBookingAction(b.id, 'check-in')}
-                              aria-label={`Check in booking ${b.booking_code}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
-                            >
-                              Check In
-                            </button>
-                          )}
-                          {b.status === 'checked_in' && (
-                            <button
-                              type="button"
-                              onClick={() => handleBookingAction(b.id, 'check-out')}
-                              aria-label={`Check out booking ${b.booking_code}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-white bg-[#0F9D92] hover:bg-[#0D7E75] rounded cursor-pointer"
-                            >
-                              Check Out
-                            </button>
-                          )}
-                          {['pending', 'confirmed'].includes(b.status) && (
-                            <button
-                              type="button"
-                              onClick={() => handleBookingAction(b.id, 'cancel')}
-                              aria-label={`Cancel booking ${b.booking_code}`}
-                              className="px-2.5 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </div>
+                  {bookings.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        No reservations match this status filter.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    bookings.map((b) => (
+                      <tr key={b.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-mono-num text-xs font-semibold text-blue-700">{b.booking_code}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900">{b.guest_name}</div>
+                          <div className="text-xs text-slate-500">{b.guest_phone}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium">Room {b.room_number}</div>
+                          <div className="text-xs text-slate-500">{b.room_type_name} ({b.room_status})</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{b.check_in_date} &rarr; {b.check_out_date}</td>
+                        <td className="px-4 py-3 text-right font-mono-num font-semibold">{formatCurrencyINR(b.total_amount)}</td>
+                        <td className="px-4 py-3"><StatusText value={b.status} /></td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {b.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingAction(b.id, 'confirm')}
+                                aria-label={`Confirm booking ${b.booking_code}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded cursor-pointer"
+                              >
+                                Confirm
+                              </button>
+                            )}
+                            {b.status === 'confirmed' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingAction(b.id, 'check-in')}
+                                aria-label={`Check in booking ${b.booking_code}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded cursor-pointer"
+                              >
+                                Check In
+                              </button>
+                            )}
+                            {b.status === 'checked_in' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingAction(b.id, 'check-out')}
+                                aria-label={`Check out booking ${b.booking_code}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-white bg-[#0F9D92] hover:bg-[#0D7E75] rounded cursor-pointer"
+                              >
+                                Check Out
+                              </button>
+                            )}
+                            {['pending', 'confirmed'].includes(b.status) && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingAction(b.id, 'cancel')}
+                                aria-label={`Cancel booking ${b.booking_code}`}
+                                className="px-2.5 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -724,15 +1009,23 @@ export function ManagerWorkspace({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {guests.map((g) => (
-                  <tr key={g.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-semibold text-slate-900">{g.full_name}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600">{g.email} · {g.phone}</td>
-                    <td className="px-4 py-3 font-mono-num">{g.total_bookings}</td>
-                    <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{g.latest_checkout}</td>
-                    <td className="px-4 py-3 text-right font-mono-num font-semibold">{formatCurrencyINR(g.total_spent)}</td>
+                {guests.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                      No guest stay history recorded for this hotel yet.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  guests.map((g) => (
+                    <tr key={g.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-semibold text-slate-900">{g.full_name}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600">{g.email} · {g.phone}</td>
+                      <td className="px-4 py-3 font-mono-num">{g.total_bookings}</td>
+                      <td className="px-4 py-3 font-mono-num text-xs text-slate-600">{g.latest_checkout}</td>
+                      <td className="px-4 py-3 text-right font-mono-num font-semibold">{formatCurrencyINR(g.total_spent)}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -747,6 +1040,7 @@ export function ManagerWorkspace({
               <div>
                 <label htmlFor="hk-room" className="block text-xs font-semibold text-slate-700 mb-1">Room</label>
                 <select id="hk-room" value={taskRoomId} onChange={(e) => setTaskRoomId(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required>
+                  {hkRooms.length === 0 && <option value="">No rooms available for task dispatch</option>}
                   {hkRooms.map((r) => (
                     <option key={r.id} value={r.id}>Room {r.room_number} ({r.room_type_name} — {r.status})</option>
                   ))}
@@ -755,6 +1049,7 @@ export function ManagerWorkspace({
               <div>
                 <label htmlFor="hk-staff" className="block text-xs font-semibold text-slate-700 mb-1">Assign To Staff</label>
                 <select id="hk-staff" value={taskStaffId} onChange={(e) => setTaskStaffId(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required>
+                  {hkStaff.filter((s) => s.is_active).length === 0 && <option value="">Add active staff in Roster first</option>}
                   {hkStaff.filter((s) => s.is_active).map((s) => (
                     <option key={s.id} value={s.id}>{s.full_name} ({s.open_tasks} open)</option>
                   ))}
@@ -784,7 +1079,11 @@ export function ManagerWorkspace({
                 <label htmlFor="hk-notes" className="block text-xs font-semibold text-slate-700 mb-1">Instructions</label>
                 <textarea id="hk-notes" rows={2} value={taskNotes} onChange={(e) => setTaskNotes(e.target.value)} placeholder="Special instructions..." className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
               </div>
-              <button type="submit" className="w-full py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer">
+              <button
+                type="submit"
+                disabled={!taskRoomId || !taskStaffId}
+                className="w-full py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 rounded-lg cursor-pointer"
+              >
                 Dispatch Task
               </button>
             </form>
@@ -799,11 +1098,21 @@ export function ManagerWorkspace({
 
               {showStaffForm && (
                 <form onSubmit={handleCreateStaff} className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-200">
-                  <input type="text" required placeholder="Full name" value={sName} onChange={(e) => setSName(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
-                  <input type="email" required placeholder="Email" value={sEmail} onChange={(e) => setSEmail(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
-                  <input type="text" required placeholder="Phone" value={sPhone} onChange={(e) => setSPhone(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                  <div>
+                    <label htmlFor="hk-new-name" className="sr-only">Staff full name</label>
+                    <input id="hk-new-name" type="text" required placeholder="Full name" value={sName} onChange={(e) => setSName(e.target.value)} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label htmlFor="hk-new-email" className="sr-only">Staff email</label>
+                    <input id="hk-new-email" type="email" required placeholder="Email" value={sEmail} onChange={(e) => setSEmail(e.target.value)} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                  </div>
+                  <div>
+                    <label htmlFor="hk-new-phone" className="sr-only">Staff phone</label>
+                    <input id="hk-new-phone" type="text" required placeholder="Phone" value={sPhone} onChange={(e) => setSPhone(e.target.value)} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                  </div>
                   <div className="flex gap-1">
-                    <input type="password" required minLength={8} placeholder="Password" value={sPass} onChange={(e) => setSPass(e.target.value)} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                    <label htmlFor="hk-new-pass" className="sr-only">Staff temporary password</label>
+                    <input id="hk-new-pass" type="password" required minLength={8} placeholder="Password" value={sPass} onChange={(e) => setSPass(e.target.value)} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
                     <button type="submit" className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-lg cursor-pointer">Add</button>
                   </div>
                 </form>
@@ -820,21 +1129,29 @@ export function ManagerWorkspace({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {hkStaff.map((s) => (
-                      <tr key={s.id}>
-                        <td className="py-2.5">
-                          <div className="font-semibold text-slate-900">{s.full_name}</div>
-                          <div className="text-slate-500">{s.email}</div>
-                        </td>
-                        <td className="py-2.5 font-mono-num">{s.open_tasks}</td>
-                        <td className="py-2.5"><StatusText value={s.is_active ? 'active' : 'suspended'} /></td>
-                        <td className="py-2.5 text-right">
-                          <button type="button" onClick={() => handleToggleStaff(s.id)} className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer">
-                            {s.is_active ? 'Deactivate' : 'Activate'}
-                          </button>
+                    {hkStaff.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-6 text-center text-slate-500">
+                          No housekeeping staff assigned to this property yet.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      hkStaff.map((s) => (
+                        <tr key={s.id}>
+                          <td className="py-2.5">
+                            <div className="font-semibold text-slate-900">{s.full_name}</div>
+                            <div className="text-slate-500">{s.email}</div>
+                          </td>
+                          <td className="py-2.5 font-mono-num">{s.open_tasks}</td>
+                          <td className="py-2.5"><StatusText value={s.is_active ? 'active' : 'suspended'} /></td>
+                          <td className="py-2.5 text-right">
+                            <button type="button" onClick={() => handleToggleStaff(s.id)} className="px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer">
+                              {s.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -857,30 +1174,140 @@ export function ManagerWorkspace({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {hkTasks.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="font-semibold font-mono-num">Room {t.room_number}</div>
-                        <div className="text-xs text-slate-500">Room: {t.room_status}</div>
+                  {hkTasks.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                        No housekeeping tasks logged yet.
                       </td>
-                      <td className="px-4 py-3 text-slate-700">{t.staff_name}</td>
-                      <td className="px-4 py-3">
-                        <div className="text-xs capitalize">{t.task_type.replace(/_/g, ' ')}</div>
-                        <StatusText value={t.priority} />
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-600">
-                        <div>{t.notes || '—'}</div>
-                        {t.staff_remarks && <div className="text-teal-700 mt-0.5">Staff: {t.staff_remarks}</div>}
-                      </td>
-                      <td className="px-4 py-3"><StatusText value={t.status} /></td>
                     </tr>
-                  ))}
+                  ) : (
+                    hkTasks.map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <div className="font-semibold font-mono-num">Room {t.room_number}</div>
+                          <div className="text-xs text-slate-500">Room: {t.room_status}</div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">{t.staff_name}</td>
+                        <td className="px-4 py-3">
+                          <div className="text-xs capitalize">{t.task_type.replace(/_/g, ' ')}</div>
+                          <StatusText value={t.priority} />
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          <div>{t.notes || '—'}</div>
+                          {t.staff_remarks && <div className="text-teal-700 mt-0.5">Staff: {t.staff_remarks}</div>}
+                        </td>
+                        <td className="px-4 py-3"><StatusText value={t.status} /></td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
           </div>
         </div>
       )}
+
+      {tab === 'property' && (
+        <div className="max-w-2xl bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">{hotel?.name || 'Property Details'}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {hotel?.city} · {hotel?.address} · <StatusText value={hotel?.status || 'active'} />
+            </p>
+          </div>
+          <form onSubmit={handleSaveProperty} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="prop-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Front Desk Phone
+                </label>
+                <input
+                  id="prop-phone"
+                  type="text"
+                  required
+                  value={propPhone}
+                  onChange={(e) => setPropPhone(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="prop-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Official Property Email
+                </label>
+                <input
+                  id="prop-email"
+                  type="email"
+                  required
+                  value={propEmail}
+                  onChange={(e) => setPropEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="prop-desc" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Public Listing Description
+              </label>
+              <textarea
+                id="prop-desc"
+                rows={4}
+                required
+                minLength={10}
+                value={propDesc}
+                onChange={(e) => setPropDesc(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={savingProp}
+              className="px-4 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-lg cursor-pointer"
+            >
+              {savingProp ? 'Saving...' : 'Save Property Profile'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {tab === 'compliance' && (
+        <RoleCompliancePanel role="manager" token={token} userName={user.full_name} notify={notify} />
+      )}
+
+      {tab === 'account' && (
+        <AccountSettingsPanel
+          user={user}
+          token={token}
+          onUserRefresh={onUserRefresh}
+          onTokenRefresh={onTokenRefresh}
+          notify={notify}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteRtTarget)}
+        title="Delete Room Category"
+        message={
+          deleteRtTarget
+            ? `Delete "${deleteRtTarget.name}"? Categories linked to existing rooms or bookings cannot be deleted.`
+            : ''
+        }
+        confirmLabel="Delete Category"
+        onConfirm={handleDeleteRoomType}
+        onCancel={() => setDeleteRtTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteRoomTarget)}
+        title="Delete Physical Room"
+        message={
+          deleteRoomTarget
+            ? `Permanently remove Room ${deleteRoomTarget.room_number}? Rooms with booking or housekeeping history cannot be deleted.`
+            : ''
+        }
+        confirmLabel="Delete Room"
+        onConfirm={handleDeleteRoom}
+        onCancel={() => setDeleteRoomTarget(null)}
+      />
     </DashboardShell>
   );
 }

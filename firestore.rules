@@ -1,0 +1,366 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && 'email' in request.auth.token && request.auth.token.email.lower() == 'manojprasadmurukutla@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    function isHotelManagerForHotel(hotelId) {
+      return isVerifiedUser() &&
+        isValidId(hotelId) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.hotelId == hotelId;
+    }
+
+    function isHousekeepingForHotel(hotelId) {
+      return isVerifiedUser() &&
+        isValidId(hotelId) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'housekeeping' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.hotelId == hotelId;
+    }
+
+    function isManagerAny() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true;
+    }
+
+    function emailInviteKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasValidStaffInvite(email, role, hotelId) {
+      return exists(/databases/$(database)/documents/staffInvites/$(emailInviteKey(email))) &&
+        get(/databases/$(database)/documents/staffInvites/$(emailInviteKey(email))).data.email == email.lower() &&
+        get(/databases/$(database)/documents/staffInvites/$(emailInviteKey(email))).data.claimedUid == '' &&
+        get(/databases/$(database)/documents/staffInvites/$(emailInviteKey(email))).data.role == role &&
+        get(/databases/$(database)/documents/staffInvites/$(emailInviteKey(email))).data.hotelId == hotelId;
+    }
+
+    function isValidHotel(data) {
+      return data.keys().hasAll(['id', 'name', 'city', 'address', 'description', 'starRating', 'phone', 'email', 'imageUrl', 'status', 'managerUid', 'managerName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'city', 'address', 'description', 'starRating', 'phone', 'email', 'imageUrl', 'status', 'managerUid', 'managerName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+        data.address is string && data.address.size() >= 5 && data.address.size() <= 240 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 600 &&
+        data.starRating is number && data.starRating >= 1 && data.starRating <= 5 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 32 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 500 &&
+        data.status in ['pending', 'active', 'suspended'] &&
+        data.managerUid is string && data.managerUid.size() <= 128 &&
+        data.managerName is string && data.managerName.size() <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoomType(data) {
+      return data.keys().hasAll(['id', 'hotelId', 'hotelName', 'hotelCity', 'name', 'description', 'basePrice', 'capacity', 'bedType', 'amenities', 'imageUrl', 'managerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'hotelId', 'hotelName', 'hotelCity', 'name', 'description', 'basePrice', 'capacity', 'bedType', 'amenities', 'imageUrl', 'managerUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.hotelId) &&
+        data.hotelName is string && data.hotelName.size() >= 1 && data.hotelName.size() <= 120 &&
+        data.hotelCity is string && data.hotelCity.size() >= 1 && data.hotelCity.size() <= 80 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 500 &&
+        data.basePrice is number && data.basePrice > 0 && data.basePrice <= 1000000 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 12 &&
+        data.bedType is string && data.bedType.size() >= 2 && data.bedType.size() <= 60 &&
+        data.amenities is string && data.amenities.size() <= 300 &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 500 &&
+        data.managerUid is string && data.managerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['id', 'hotelId', 'roomTypeId', 'roomTypeName', 'basePrice', 'capacity', 'roomNumber', 'floor', 'status', 'managerUid', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'hotelId', 'roomTypeId', 'roomTypeName', 'basePrice', 'capacity', 'roomNumber', 'floor', 'status', 'managerUid', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.hotelId) &&
+        isValidId(data.roomTypeId) &&
+        data.roomTypeName is string && data.roomTypeName.size() >= 1 && data.roomTypeName.size() <= 100 &&
+        data.basePrice is number && data.basePrice > 0 && data.basePrice <= 1000000 &&
+        data.capacity is number && data.capacity >= 1 && data.capacity <= 12 &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 20 &&
+        data.floor is number && data.floor >= 0 && data.floor <= 100 &&
+        data.status in ['available', 'occupied', 'dirty', 'cleaning', 'maintenance'] &&
+        data.managerUid is string && data.managerUid.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'role', 'hotelId', 'hotelName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'role', 'hotelId', 'hotelName', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+        data.role in ['admin', 'manager', 'guest', 'housekeeping'] &&
+        data.hotelId is string && data.hotelId.size() <= 128 &&
+        data.hotelName is string && data.hotelName.size() <= 120 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'fullName', 'phone', 'role', 'hotelId', 'hotelName', 'claimedUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'email', 'fullName', 'phone', 'role', 'hotelId', 'hotelName', 'claimedUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.role in ['manager', 'housekeeping'] &&
+        isValidId(data.hotelId) &&
+        data.hotelName is string && data.hotelName.size() >= 1 && data.hotelName.size() <= 120 &&
+        data.claimedUid is string && data.claimedUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll(['id', 'bookingCode', 'guestUid', 'guestName', 'guestEmail', 'guestPhone', 'hotelId', 'hotelName', 'hotelCity', 'hotelImage', 'hotelManagerUid', 'roomTypeId', 'roomTypeName', 'roomId', 'roomNumber', 'checkInDate', 'checkOutDate', 'numGuests', 'totalAmount', 'specialRequests', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'bookingCode', 'guestUid', 'guestName', 'guestEmail', 'guestPhone', 'hotelId', 'hotelName', 'hotelCity', 'hotelImage', 'hotelManagerUid', 'roomTypeId', 'roomTypeName', 'roomId', 'roomNumber', 'checkInDate', 'checkOutDate', 'numGuests', 'totalAmount', 'specialRequests', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.bookingCode is string && data.bookingCode.size() >= 4 && data.bookingCode.size() <= 32 &&
+        isValidId(data.guestUid) &&
+        data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+        data.guestEmail is string && data.guestEmail.size() <= 150 &&
+        data.guestPhone is string && data.guestPhone.size() <= 32 &&
+        isValidId(data.hotelId) &&
+        data.hotelName is string && data.hotelName.size() >= 1 && data.hotelName.size() <= 120 &&
+        data.hotelCity is string && data.hotelCity.size() >= 1 && data.hotelCity.size() <= 80 &&
+        data.hotelImage is string && data.hotelImage.size() >= 1 && data.hotelImage.size() <= 500 &&
+        data.hotelManagerUid is string && data.hotelManagerUid.size() <= 128 &&
+        isValidId(data.roomTypeId) &&
+        data.roomTypeName is string && data.roomTypeName.size() >= 1 && data.roomTypeName.size() <= 100 &&
+        isValidId(data.roomId) &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 20 &&
+        data.checkInDate is string && data.checkInDate.size() == 10 && data.checkInDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.checkOutDate is string && data.checkOutDate.size() == 10 && data.checkOutDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.checkOutDate > data.checkInDate &&
+        data.numGuests is number && data.numGuests >= 1 && data.numGuests <= 12 &&
+        data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000 &&
+        data.specialRequests is string && data.specialRequests.size() <= 400 &&
+        data.status in ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoomBlock(data) {
+      return data.keys().hasAll(['id', 'bookingId', 'guestUid', 'hotelId', 'roomTypeId', 'roomId', 'checkInDate', 'checkOutDate', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'bookingId', 'guestUid', 'hotelId', 'roomTypeId', 'roomId', 'checkInDate', 'checkOutDate', 'status', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.bookingId) &&
+        isValidId(data.guestUid) &&
+        isValidId(data.hotelId) &&
+        isValidId(data.roomTypeId) &&
+        isValidId(data.roomId) &&
+        data.checkInDate is string && data.checkInDate.size() == 10 && data.checkInDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.checkOutDate is string && data.checkOutDate.size() == 10 && data.checkOutDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.checkOutDate > data.checkInDate &&
+        data.status in ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['id', 'hotelId', 'hotelManagerUid', 'roomId', 'roomNumber', 'floor', 'roomTypeName', 'bookingId', 'assignedToUid', 'staffName', 'assignedByUid', 'assignedByName', 'taskType', 'priority', 'status', 'notes', 'staffRemarks', 'assignedAt', 'startedAt', 'completedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'hotelId', 'hotelManagerUid', 'roomId', 'roomNumber', 'floor', 'roomTypeName', 'bookingId', 'assignedToUid', 'staffName', 'assignedByUid', 'assignedByName', 'taskType', 'priority', 'status', 'notes', 'staffRemarks', 'assignedAt', 'startedAt', 'completedAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.hotelId) &&
+        data.hotelManagerUid is string && data.hotelManagerUid.size() <= 128 &&
+        isValidId(data.roomId) &&
+        data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 20 &&
+        data.floor is number && data.floor >= 0 && data.floor <= 100 &&
+        data.roomTypeName is string && data.roomTypeName.size() >= 1 && data.roomTypeName.size() <= 100 &&
+        data.bookingId is string && data.bookingId.size() <= 128 &&
+        isValidId(data.assignedToUid) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100 &&
+        isValidId(data.assignedByUid) &&
+        data.assignedByName is string && data.assignedByName.size() >= 1 && data.assignedByName.size() <= 100 &&
+        data.taskType in ['checkout_clean', 'daily_service', 'deep_clean', 'maintenance_check'] &&
+        data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        data.status in ['pending', 'in_progress', 'completed'] &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.staffRemarks is string && data.staffRemarks.size() <= 400 &&
+        data.assignedAt is timestamp &&
+        data.startedAt is string && data.startedAt.size() <= 40 &&
+        data.completedAt is string && data.completedAt.size() <= 40 &&
+        data.updatedAt is timestamp;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    match /hotels/{hotelId} {
+      allow get: if isValidId(hotelId) && (existing().status == 'active' || isAdmin() || isHotelManagerForHotel(hotelId));
+      allow list: if isBootstrappedAdmin() || resource.data.status == 'active';
+      allow create: if isValidId(hotelId) && isValidHotel(incoming()) && incoming().id == hotelId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(hotelId) && isValidHotel(incoming()) && incoming().id == hotelId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'address', 'description', 'starRating', 'phone', 'email', 'imageUrl', 'status', 'managerUid', 'managerName', 'updatedAt']);
+      allow delete: if isValidId(hotelId) && isAdmin();
+    }
+
+    match /roomTypes/{roomTypeId} {
+      allow get: if isValidId(roomTypeId);
+      allow list: if true;
+      allow create: if isValidId(roomTypeId) && isValidRoomType(incoming()) && incoming().id == roomTypeId && incoming().createdAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/hotels/$(incoming().hotelId)) && (isAdmin() || isHotelManagerForHotel(incoming().hotelId));
+      allow update: if isValidId(roomTypeId) && isValidRoomType(incoming()) && incoming().id == roomTypeId && incoming().hotelId == existing().hotelId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (isAdmin() || (isHotelManagerForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'basePrice', 'capacity', 'bedType', 'amenities', 'imageUrl', 'managerUid', 'updatedAt'])));
+      allow delete: if isValidId(roomTypeId) && (isAdmin() || isHotelManagerForHotel(existing().hotelId));
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if true;
+      allow create: if isValidId(roomId) && isValidRoom(incoming()) && incoming().id == roomId && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/hotels/$(incoming().hotelId)) && exists(/databases/$(database)/documents/roomTypes/$(incoming().roomTypeId)) && (isAdmin() || isHotelManagerForHotel(incoming().hotelId));
+      allow update: if isValidId(roomId) && isValidRoom(incoming()) && incoming().id == roomId && incoming().hotelId == existing().hotelId && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isHotelManagerForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'roomTypeId', 'roomTypeName', 'basePrice', 'capacity', 'managerUid', 'updatedAt'])) ||
+        (isHousekeepingForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status in ['cleaning', 'available'])
+      );
+      allow delete: if isValidId(roomId) && (isAdmin() || isHotelManagerForHotel(existing().hotelId));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || isManagerAny());
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.role == 'housekeeping'));
+      allow create: if isValidId(userId) && isVerifiedUser() && isValidUserPublic(incoming(), userId) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isOwner(userId) && incoming().isActive == true && (
+          (incoming().role == 'guest' && incoming().hotelId == '' && incoming().hotelName == '') ||
+          (incoming().role in ['manager', 'housekeeping'] && hasValidStaffInvite(request.auth.token.email, incoming().role, incoming().hotelId))
+        ))
+      );
+      allow update: if isValidId(userId) && isVerifiedUser() && isValidUserPublic(incoming(), userId) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isOwner(userId) && incoming().isActive == existing().isActive && (
+          (incoming().role == existing().role && incoming().hotelId == existing().hotelId && incoming().hotelName == existing().hotelName && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt'])) ||
+          (existing().role == 'guest' && incoming().role in ['manager', 'housekeeping'] && hasValidStaffInvite(request.auth.token.email, incoming().role, incoming().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'hotelId', 'hotelName', 'updatedAt']))
+        ))
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isVerifiedUser() && isValidUserPrivate(incoming(), userId) && incoming().updatedAt == request.time && existsAfter(/databases/$(database)/documents/users/$(userId)) && (isOwner(userId) || isAdmin());
+        allow update: if isValidId(userId) && isVerifiedUser() && isValidUserPrivate(incoming(), userId) && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/users/$(userId)) && (isOwner(userId) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']);
+      }
+    }
+
+    match /staffInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isVerifiedUser() && 'email' in request.auth.token && existing().email == request.auth.token.email.lower()));
+      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && 'email' in request.auth.token && resource.data.email == request.auth.token.email.lower());
+      allow create: if isValidId(inviteId) && isValidStaffInvite(incoming()) && incoming().id == inviteId && incoming().createdAt == request.time && incoming().updatedAt == request.time && isAdmin() && exists(/databases/$(database)/documents/hotels/$(incoming().hotelId));
+      allow update: if isValidId(inviteId) && isValidStaffInvite(incoming()) && incoming().id == inviteId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isVerifiedUser() && 'email' in request.auth.token && existing().email == request.auth.token.email.lower() && existing().claimedUid == '' && incoming().claimedUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['claimedUid', 'updatedAt']))
+      );
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (existing().guestUid == request.auth.uid || isAdmin() || isHotelManagerForHotel(existing().hotelId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (resource.data.guestUid == request.auth.uid || resource.data.hotelManagerUid == request.auth.uid || isHotelManagerForHotel(resource.data.hotelId)));
+      allow create: if isValidId(bookingId) && isVerifiedUser() && isValidBooking(incoming()) && incoming().id == bookingId && incoming().createdAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/hotels/$(incoming().hotelId)) && exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) && existsAfter(/databases/$(database)/documents/roomBlocks/$(bookingId)) && (
+        isAdmin() ||
+        (incoming().guestUid == request.auth.uid && incoming().status == 'pending')
+      );
+      allow update: if isValidId(bookingId) && isVerifiedUser() && isValidBooking(incoming()) && incoming().id == bookingId && incoming().guestUid == existing().guestUid && incoming().hotelId == existing().hotelId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (!(existing().status in ['checked_out', 'cancelled']) && (
+          (isHotelManagerForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().guestUid == request.auth.uid && existing().status in ['pending', 'confirmed'] && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        ))
+      );
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /roomBlocks/{bookingId} {
+      allow get: if isValidId(bookingId);
+      allow list: if true;
+      allow create: if isValidId(bookingId) && isVerifiedUser() && isValidRoomBlock(incoming()) && incoming().id == bookingId && incoming().bookingId == bookingId && incoming().updatedAt == request.time && existsAfter(/databases/$(database)/documents/bookings/$(bookingId)) && (
+        isAdmin() ||
+        (incoming().guestUid == request.auth.uid && incoming().status == 'pending')
+      );
+      allow update: if isValidId(bookingId) && isVerifiedUser() && isValidRoomBlock(incoming()) && incoming().id == bookingId && incoming().bookingId == existing().bookingId && incoming().guestUid == existing().guestUid && incoming().hotelId == existing().hotelId && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (!(existing().status in ['checked_out', 'cancelled']) && (
+          (isHotelManagerForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().guestUid == request.auth.uid && existing().status in ['pending', 'confirmed'] && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        ))
+      );
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /housekeepingTasks/{taskId} {
+      allow get: if isValidId(taskId) && isSignedIn() && (isAdmin() || existing().assignedToUid == request.auth.uid || isHotelManagerForHotel(existing().hotelId));
+      allow list: if isBootstrappedAdmin() || (isSignedIn() && (resource.data.assignedToUid == request.auth.uid || resource.data.hotelManagerUid == request.auth.uid || isHotelManagerForHotel(resource.data.hotelId)));
+      allow create: if isValidId(taskId) && isVerifiedUser() && isValidTask(incoming()) && incoming().id == taskId && incoming().assignedAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/hotels/$(incoming().hotelId)) && exists(/databases/$(database)/documents/rooms/$(incoming().roomId)) && (isAdmin() || isHotelManagerForHotel(incoming().hotelId));
+      allow update: if isValidId(taskId) && isVerifiedUser() && isValidTask(incoming()) && incoming().id == taskId && incoming().hotelId == existing().hotelId && incoming().assignedAt == existing().assignedAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (existing().status != 'completed' && (
+          (isHotelManagerForHotel(existing().hotelId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'notes', 'assignedToUid', 'staffName', 'updatedAt'])) ||
+          (existing().assignedToUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'in_progress' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startedAt', 'updatedAt'])) ||
+          (existing().assignedToUid == request.auth.uid && existing().status == 'in_progress' && incoming().status == 'completed' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'staffRemarks', 'completedAt', 'updatedAt']))
+        ))
+      );
+      allow delete: if isValidId(taskId) && isAdmin();
+    }
+  }
+}

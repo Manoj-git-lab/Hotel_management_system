@@ -28,9 +28,15 @@ export async function apiRequest<T>(
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
-  const data = await res.json().catch(() => ({}));
+  let data: Record<string, unknown>;
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    throw new ApiError(`Unexpected response from server (${res.status})`, res.status || 500);
+  }
   if (!res.ok) {
-    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+    const errMsg = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    throw new ApiError(errMsg, res.status);
   }
   return data as T;
 }

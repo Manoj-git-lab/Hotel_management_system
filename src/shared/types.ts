@@ -112,3 +112,45 @@ export interface HousekeepingTask {
   started_at: string | null;
   completed_at: string | null;
 }
+
+export type ComplianceStatus = 'compliant' | 'in_progress' | 'pending_review';
+export type PolicyDocStatus = 'verified' | 'in_progress' | 'pending_review';
+export type IsoStandardCode = 'ISO 9001' | 'ISO 14001' | 'ISO/IEC 27001' | 'ISO 45001' | 'ISO 22000';
+
+export interface IsoComplianceRecord {
+  id: number;
+  hotel_id: number | null;
+  hotel_name?: string | null;
+  hotel_city?: string | null;
+  standard_code: IsoStandardCode;
+  status: ComplianceStatus;
+  checklist_completed: number;
+  checklist_total: number;
+  evidence_reference: string;
+  pending_documentation: string;
+  recommendations: string;
+  last_review_date: string | null;
+  reviewed_by: string | null;
+  updated_at: string;
+}
+
+export interface IsoPolicyDocument {
+  id: number;
+  standard_code: IsoStandardCode;
+  title: string;
+  owner_role: string;
+  doc_status: PolicyDocStatus;
+  summary: string;
+  last_updated: string;
+  updated_by: string;
+}
+
+export interface ComplianceSummary {
+  total: number;
+  compliant: number;
+  in_progress: number;
+  pending_review: number;
+  pending_docs_count: number;
+  last_review_date: string | null;
+}
+

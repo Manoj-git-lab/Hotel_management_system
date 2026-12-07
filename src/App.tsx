@@ -22,10 +22,10 @@ export default function App() {
 
   const notify = useCallback((kind: 'success' | 'error' | 'info', message: string) => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev, { id, kind, message }]);
+    setToasts((prev) => [...prev.slice(-2), { id, kind, message }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5000);
+    }, 4500);
   }, []);
 
   function handleAuthSuccess(newToken: string, user: User) {
@@ -42,6 +42,11 @@ export default function App() {
   }
 
   function handleSignOut() {
+    if (token) {
+      apiRequest('/api/auth/logout', { method: 'POST', token }).catch(() => {
+        // Ignore network errors while clearing local session
+      });
+    }
     setToken(null);
     setCurrentUser(null);
     setReturnToBook(false);
@@ -72,6 +77,8 @@ export default function App() {
               setPublicSection('landing');
             }}
             onSignOut={handleSignOut}
+            onUserRefresh={refreshCurrentUser}
+            onTokenRefresh={setToken}
             notify={notify}
           />
         );
@@ -86,6 +93,8 @@ export default function App() {
               setPublicSection('landing');
             }}
             onSignOut={handleSignOut}
+            onUserRefresh={refreshCurrentUser}
+            onTokenRefresh={setToken}
             notify={notify}
           />
         );
@@ -105,6 +114,7 @@ export default function App() {
             }}
             onSignOut={handleSignOut}
             onUserRefresh={refreshCurrentUser}
+            onTokenRefresh={setToken}
             notify={notify}
           />
         );
@@ -119,6 +129,8 @@ export default function App() {
               setPublicSection('landing');
             }}
             onSignOut={handleSignOut}
+            onUserRefresh={refreshCurrentUser}
+            onTokenRefresh={setToken}
             notify={notify}
           />
         );

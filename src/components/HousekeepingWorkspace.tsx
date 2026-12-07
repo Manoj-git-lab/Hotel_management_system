@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import type { HousekeepingTask, User } from '../shared/types';
+import { AccountSettingsPanel } from './AccountSettingsPanel';
 import { DashboardShell, type NavItem } from './Layout';
+import { RoleCompliancePanel } from './RoleCompliancePanel';
 import { StatusText } from './StatusText';
 
 const HK_NAV: NavItem[] = [
   { id: 'active', label: 'Assigned Tasks', icon: 'housekeeping' },
   { id: 'history', label: 'Completed History', icon: 'history' },
+  { id: 'compliance', label: 'Safety & ISO', icon: 'shield' },
+  { id: 'account', label: 'My Account', icon: 'profile' },
 ];
 
 export function HousekeepingWorkspace({
@@ -14,12 +18,16 @@ export function HousekeepingWorkspace({
   token,
   onViewPublic,
   onSignOut,
+  onUserRefresh,
+  onTokenRefresh,
   notify,
 }: {
   user: User;
   token: string;
   onViewPublic: () => void;
   onSignOut: () => void;
+  onUserRefresh: () => void;
+  onTokenRefresh?: (newToken: string) => void;
   notify: (kind: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [tab, setTab] = useState('active');
@@ -27,6 +35,7 @@ export function HousekeepingWorkspace({
   const [activeTasks, setActiveTasks] = useState<HousekeepingTask[]>([]);
   const [completedTasks, setCompletedTasks] = useState<HousekeepingTask[]>([]);
   const [remarksMap, setRemarksMap] = useState<Record<number, string>>({});
+  const [outcomeMap, setOutcomeMap] = useState<Record<number, 'available' | 'maintenance'>>({});
   const [loading, setLoading] = useState(true);
 
   async function loadTasks() {
@@ -38,8 +47,8 @@ export function HousekeepingWorkspace({
         completedTasks: HousekeepingTask[];
       }>('/api/housekeeping/dashboard', { token });
       setStats(res.stats || { pending_count: 0, in_progress_count: 0, completed_today: 0 });
-      setActiveTasks(res.activeTasks);
-      setCompletedTasks(res.completedTasks);
+      setActiveTasks(res.activeTasks || []);
+      setCompletedTasks(res.completedTasks || []);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Unable to load housekeeping queue.');
     } finally {
@@ -65,11 +74,17 @@ export function HousekeepingWorkspace({
   }
 
   async function handleComplete(taskId: number) {
+    const outcome = outcomeMap[taskId] || 'available';
+    const remarks = (remarksMap[taskId] || '').trim();
+    if (outcome === 'maintenance' && remarks.length < 4) {
+      notify('error', 'Describe the maintenance issue (at least 4 characters) before flagging.');
+      return;
+    }
     try {
       const res = await apiRequest<{ message: string }>(`/api/housekeeping/tasks/${taskId}/complete`, {
         method: 'POST',
         token,
-        body: { staff_remarks: remarksMap[taskId] || '' },
+        body: { staff_remarks: remarks, outcome },
       });
       notify('success', res.message);
       loadTasks();
@@ -86,9 +101,17 @@ export function HousekeepingWorkspace({
       onSelectTab={setTab}
       onViewPublic={onViewPublic}
       onSignOut={onSignOut}
-      heading={tab === 'active' ? `Cleaning Queue — ${user.hotel_name || ''}` : 'Completed Cleaning Log'}
+      heading={
+        tab === 'active'
+          ? `Cleaning Queue — ${user.hotel_name || ''}`
+          : tab === 'history'
+          ? 'Completed Cleaning Log'
+          : tab === 'compliance'
+          ? 'Hygiene, Eco & Safety Guidelines'
+          : 'Account Profile & Password'
+      }
     >
-      {tab === 'active' ? (
+      {tab === 'active' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -116,66 +139,107 @@ export function HousekeepingWorkspace({
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              {activeTasks.map((t) => (
-                <article key={t.id} className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                      <span>
-                        Floor <span className="font-mono-num">{t.floor}</span> · Priority:{' '}
-                        <StatusText value={t.priority} />
-                      </span>
-                      <StatusText value={t.status} />
+              {activeTasks.map((t) => {
+                const outcome = outcomeMap[t.id] || 'available';
+                return (
+                  <article key={t.id} className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span>
+                          Floor <span className="font-mono-num">{t.floor}</span> · Priority:{' '}
+                          <StatusText value={t.priority} />
+                        </span>
+                        <StatusText value={t.status} />
+                      </div>
+                      <h2 className="text-xl font-bold text-slate-900 mt-2">
+                        Room <span className="font-mono-num">{t.room_number}</span> — {t.room_type_name}
+                      </h2>
+                      <div className="text-xs text-slate-600 mt-1 flex items-center gap-2">
+                        <span className="capitalize">Type: {t.task_type.replace(/_/g, ' ')}</span>
+                        <span>·</span>
+                        <span>Room Status:</span>
+                        <StatusText value={t.room_status || 'dirty'} />
+                      </div>
+                      <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600">
+                        <div className="font-semibold text-slate-800">Manager Notes ({t.assigned_by_name}):</div>
+                        <p className="mt-1">{t.notes || 'Standard turnover inspection and sanitization.'}</p>
+                      </div>
                     </div>
-                    <h2 className="text-xl font-bold text-slate-900 mt-2">
-                      Room <span className="font-mono-num">{t.room_number}</span> — {t.room_type_name}
-                    </h2>
-                    <div className="text-xs text-slate-600 mt-1 flex items-center gap-2">
-                      <span className="capitalize">Type: {t.task_type.replace(/_/g, ' ')}</span>
-                      <span>·</span>
-                      <span>Room Status:</span>
-                      <StatusText value={t.room_status || 'dirty'} />
-                    </div>
-                    <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600">
-                      <div className="font-semibold text-slate-800">Manager Notes ({t.assigned_by_name}):</div>
-                      <p className="mt-1">{t.notes || 'Standard turnover inspection and sanitization.'}</p>
-                    </div>
-                  </div>
 
-                  <div className="pt-4 mt-4 border-t border-slate-200">
-                    {t.status === 'pending' ? (
-                      <button
-                        type="button"
-                        onClick={() => handleStart(t.id)}
-                        className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
-                      >
-                        Start Cleaning (Sets Room to Cleaning)
-                      </button>
-                    ) : (
-                      <div className="space-y-3">
-                        <input
-                          type="text"
-                          aria-label={`Completion remarks for Room ${t.room_number}`}
-                          value={remarksMap[t.id] || ''}
-                          onChange={(e) => setRemarksMap((prev) => ({ ...prev, [t.id]: e.target.value }))}
-                          placeholder="Optional completion remarks..."
-                          className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                        />
+                    <div className="pt-4 mt-4 border-t border-slate-200">
+                      {t.status === 'pending' ? (
                         <button
                           type="button"
-                          onClick={() => handleComplete(t.id)}
-                          className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0F9D92] hover:bg-[#0D7E75] rounded-lg cursor-pointer"
+                          onClick={() => handleStart(t.id)}
+                          className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
                         >
-                          Mark Completed (Sets Room to Available)
+                          Start Cleaning (Sets Room to Cleaning)
                         </button>
-                      </div>
-                    )}
-                  </div>
-                </article>
-              ))}
+                      ) : (
+                        <div className="space-y-3">
+                          <div>
+                            <label htmlFor={`hk-outcome-${t.id}`} className="block text-xs font-semibold text-slate-700 mb-1">
+                              Completion Outcome
+                            </label>
+                            <select
+                              id={`hk-outcome-${t.id}`}
+                              value={outcome}
+                              onChange={(e) =>
+                                setOutcomeMap((prev) => ({
+                                  ...prev,
+                                  [t.id]: e.target.value as 'available' | 'maintenance',
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                            >
+                              <option value="available">Room Clean — Restore to Available</option>
+                              <option value="maintenance">Issue Found — Flag for Maintenance</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label htmlFor={`hk-remarks-${t.id}`} className="block text-xs font-semibold text-slate-700 mb-1">
+                              {outcome === 'maintenance' ? 'Maintenance Details (Required)' : 'Completion Remarks (Optional)'}
+                            </label>
+                            <input
+                              id={`hk-remarks-${t.id}`}
+                              type="text"
+                              value={remarksMap[t.id] || ''}
+                              onChange={(e) => setRemarksMap((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                              placeholder={
+                                outcome === 'maintenance'
+                                  ? 'e.g. AC thermostat fault or leaking faucet...'
+                                  : 'Optional inspection notes...'
+                              }
+                              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleComplete(t.id)}
+                            className={`w-full py-2.5 px-4 text-sm font-semibold text-white rounded-lg cursor-pointer ${
+                              outcome === 'maintenance'
+                                ? 'bg-amber-700 hover:bg-amber-800'
+                                : 'bg-[#0F9D92] hover:bg-[#0D7E75]'
+                            }`}
+                          >
+                            {outcome === 'maintenance'
+                              ? 'Complete & Flag Room Maintenance'
+                              : 'Mark Completed (Sets Room to Available)'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
-      ) : (
+      )}
+
+      {tab === 'history' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -217,6 +281,20 @@ export function HousekeepingWorkspace({
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'compliance' && (
+        <RoleCompliancePanel role="housekeeping" token={token} userName={user.full_name} notify={notify} />
+      )}
+
+      {tab === 'account' && (
+        <AccountSettingsPanel
+          user={user}
+          token={token}
+          onUserRefresh={onUserRefresh}
+          onTokenRefresh={onTokenRefresh}
+          notify={notify}
+        />
       )}
     </DashboardShell>
   );

@@ -1,0 +1,229 @@
+{
+  "entities": {
+    "Hotel": {
+      "title": "Hotel",
+      "description": "A hospitality property listed on StayEase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 240 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "starRating": { "type": "number" },
+        "phone": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 120 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
+        "managerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "managerName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "city", "address", "description", "starRating", "phone", "email", "imageUrl", "status", "managerUid", "managerName", "createdAt", "updatedAt"]
+    },
+    "RoomType": {
+      "title": "RoomType",
+      "description": "A room category belonging to a hotel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "hotelCity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "basePrice": { "type": "number" },
+        "capacity": { "type": "number" },
+        "bedType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "amenities": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "managerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hotelId", "hotelName", "hotelCity", "name", "description", "basePrice", "capacity", "bedType", "amenities", "imageUrl", "managerUid", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "A physical hotel room unit with live operational status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomTypeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomTypeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "basePrice": { "type": "number" },
+        "capacity": { "type": "number" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "occupied", "dirty", "cleaning", "maintenance"] },
+        "managerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hotelId", "roomTypeId", "roomTypeName", "basePrice", "capacity", "roomNumber", "floor", "status", "managerUid", "updatedAt"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public/operational user profile without PII (no email or phone).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "manager", "guest", "housekeeping"] },
+        "hotelId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "hotelName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "role", "hotelId", "hotelName", "isActive", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private PII subcollection document storing email and phone strictly for owner/admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Admin-created role assignment by verified email for managers or housekeeping staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 150 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "role": { "type": "string", "enum": ["manager", "housekeeping"] },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "claimedUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "fullName", "phone", "role", "hotelId", "hotelName", "claimedUid", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Guest stay reservation accessible only to booking owner, assigned hotel manager, or admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "guestEmail": { "type": "string", "minLength": 0, "maxLength": 150 },
+        "guestPhone": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "hotelCity": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hotelImage": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "hotelManagerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "roomTypeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomTypeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "checkInDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "checkOutDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "numGuests": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "specialRequests": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "checked_in", "checked_out", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bookingCode", "guestUid", "guestName", "guestEmail", "guestPhone", "hotelId", "hotelName", "hotelCity", "hotelImage", "hotelManagerUid", "roomTypeId", "roomTypeName", "roomId", "roomNumber", "checkInDate", "checkOutDate", "numGuests", "totalAmount", "specialRequests", "status", "createdAt", "updatedAt"]
+    },
+    "RoomBlock": {
+      "title": "RoomBlock",
+      "description": "Zero-PII availability date lock atomically paired with a booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomTypeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "checkInDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "checkOutDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "checked_in", "checked_out", "cancelled"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "bookingId", "guestUid", "hotelId", "roomTypeId", "roomId", "checkInDate", "checkOutDate", "status", "updatedAt"]
+    },
+    "HousekeepingTask": {
+      "title": "HousekeepingTask",
+      "description": "Room turnover or inspection task assigned to hotel housekeeping staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hotelManagerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "number" },
+        "roomTypeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "bookingId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "assignedToUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedByName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "taskType": { "type": "string", "enum": ["checkout_clean", "daily_service", "deep_clean", "maintenance_check"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "staffRemarks": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "startedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "completedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hotelId", "hotelManagerUid", "roomId", "roomNumber", "floor", "roomTypeName", "bookingId", "assignedToUid", "staffName", "assignedByUid", "assignedByName", "taskType", "priority", "status", "notes", "staffRemarks", "assignedAt", "startedAt", "completedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/hotels/{hotelId}": {
+      "schema": { "$ref": "#/entities/Hotel" },
+      "description": "Public active hotel catalog and admin-governed property listings."
+    },
+    "/roomTypes/{roomTypeId}": {
+      "schema": { "$ref": "#/entities/RoomType" },
+      "description": "Room category configurations and pricing per hotel."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Physical room inventory and live operational statuses."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "User role metadata without PII."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Isolated user PII (email, phone) strictly gated to owner or admin."
+    },
+    "/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Admin-assigned role invitations for Google-authenticated staff."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Guest stay bookings isolated to guest owner, assigned hotel manager, and admin."
+    },
+    "/roomBlocks/{bookingId}": {
+      "schema": { "$ref": "#/entities/RoomBlock" },
+      "description": "Zero-PII date locks atomically linked to bookings for live availability search."
+    },
+    "/housekeepingTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/HousekeepingTask" },
+      "description": "Hotel room cleaning queue shared by hotel manager, assigned staff, and admin."
+    }
+  }
+}
